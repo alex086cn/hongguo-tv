@@ -1,0 +1,92 @@
+name: build-custom-apk
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CORE_VERSION: 0.2.188-custom
+  KEYSTORE_PASS: hongguo-custom-2026
+
+jobs:
+  build-standard-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          log-accepted-android-sdk-licenses: true
+
+      - name: Install SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install "platform-tools" "platforms;android-36" "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          ls "$ANDROID_HOME/ndk"
+
+      - name: Set up Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Build Go core native binaries
+        run: VERSION="$CORE_VERSION" bash scripts/build_android_binaries.sh
+
+      - name: Create self-signed release keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/custom-release.keystore" \
+            -storetype PKCS12 \
+            -alias hongguo \
+            -keyalg RSA -keysize 4096 -validity 10000 \
+            -storepass "$KEYSTORE_PASS" -keypass "$KEYSTORE_PASS" \
+            -dname "CN=HongguoTv Custom Build, OU=custom, O=custom, L=NA, ST=NA, C=CN"
+
+      - name: Assemble standard release APK
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/custom-release.keystore
+          ANDROID_KEYSTORE_PASSWORD: hongguo-custom-2026
+          ANDROID_KEY_ALIAS: hongguo
+          ANDROID_KEY_PASSWORD: hongguo-custom-2026
+          HONGGUO_CORE_VERSION: 0.2.188-custom
+        run: gradle --no-daemon --max-workers=2 --stacktrace -p android assembleStandardRelease
+
+      - name: Verify APK signature and native libs
+        run: |
+          set -e
+          APK=android/app/build/outputs/apk/standard/release/app-standard-release.apk
+          ls -l "$APK"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -n 1)
+          "$APKSIGNER" verify --print-certs "$APK"
+          unzip -l "$APK" | grep -E 'lib/(arm64-v8a|armeabi-v7a|x86_64)/libhongguotv\.so'
+          sha256sum "$APK" | tee "$RUNNER_TEMP/apk-sha256.txt"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hongguo-tv-standard-custom-apk
+          path: |
+            android/app/build/outputs/apk/standard/release/app-standard-release.apk
+            ${{ runner.temp }}/apk-sha256.txt
+          if-no-files-found: error
+          retention-days: 7
