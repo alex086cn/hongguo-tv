@@ -53,7 +53,12 @@ const (
 	miniReelMaxBytes           = 512 << 20
 	miniReelMaxCache           = 512 << 20
 	miniReelVideoModelAttempts = 3
-	miniReelIdentityRefreshGap = 10 * time.Minute
+	// Upstream anonymous playback identities can be invalidated after a long
+	// session: every video_model request then returns HTTP 200 with an empty
+	// body until a fresh device identity is used. Keep the refresh cooldown
+	// short so a stuck session self-heals in-process instead of requiring an
+	// app restart. Bounded by refreshAfter/recovery locks to avoid a loop.
+	miniReelIdentityRefreshGap = 20 * time.Second
 	miniReelIdentityCandidates = 4
 	miniReelIdentityConfirmGap = 2 * time.Second
 	// A healthy primary should finish without registering another identity. The

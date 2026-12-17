@@ -57,15 +57,15 @@ jobs:
       - name: Build Go core native binaries
         run: VERSION="$CORE_VERSION" bash scripts/build_android_binaries.sh
 
-      - name: Create self-signed release keystore
+      - name: Use pinned self-signed release keystore
         run: |
-          keytool -genkeypair -v \
-            -keystore "$RUNNER_TEMP/custom-release.keystore" \
-            -storetype PKCS12 \
-            -alias hongguo \
-            -keyalg RSA -keysize 4096 -validity 10000 \
-            -storepass "$KEYSTORE_PASS" -keypass "$KEYSTORE_PASS" \
-            -dname "CN=HongguoTv Custom Build, OU=custom, O=custom, L=NA, ST=NA, C=CN"
+          # Reuse the same signing key on every build so an updated APK can be
+          # installed over the previous one without losing app data. Generating
+          # a fresh key here would change the signature and force an uninstall.
+          set -e
+          cp scripts/hg-custom.p12 "$RUNNER_TEMP/custom-release.keystore"
+          keytool -list -keystore "$RUNNER_TEMP/custom-release.keystore" \
+            -storetype PKCS12 -storepass "$KEYSTORE_PASS" -alias hongguo >/dev/null
 
       - name: Assemble standard release APK
         env:

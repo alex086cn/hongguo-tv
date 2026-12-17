@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -79,6 +80,27 @@ func (s *miniReelMobileV5Source) options(ctx context.Context, vid, codecMode, co
 				return recovered, nil
 			} else if ctx.Err() != nil {
 				return nil, ctx.Err()
+			}
+			// Both V5 hosts and video_tab returned empty with the same identity.
+			// A long-lived anonymous identity can be invalidated upstream, after
+			// which every video_model request returns HTTP 200 empty until a
+			// fresh device identity is used. Restarting the app masks this by
+			// registering a new identity; do the same in-process. The refresh is
+			// locked and cooldown-bounded (refreshAfterEmpty), so concurrent
+			// play/prefetch requests share one replacement and cannot loop.
+			if refreshed, refreshErr := s.identity.refreshAfterEmpty(ctx, d); refreshErr == nil && ctx.Err() == nil {
+				if recovered, retryErr := s.request(ctx, s.endpoint, vid, codecMode, contentType, refreshed); retryErr == nil && len(recovered) > 0 {
+					s.identity.adopt(refreshed)
+					log.Printf("[minireel] playback recovered with a fresh anonymous identity after repeated video_model empty responses")
+					return recovered, nil
+				} else if retryErr != nil {
+					// Try the alternate host once with the fresh identity too.
+					if recovered2, retryErr2 := s.request(ctx, s.alternateEndpoint, vid, codecMode, contentType, refreshed); retryErr2 == nil && len(recovered2) > 0 {
+						s.identity.adopt(refreshed)
+						log.Printf("[minireel] playback recovered with a fresh anonymous identity (alternate host)")
+						return recovered2, nil
+					}
+				}
 			}
 		}
 	}
