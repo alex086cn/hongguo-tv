@@ -86,12 +86,13 @@ jobs:
           unzip -l "$APK" | grep -E 'lib/(arm64-v8a|armeabi-v7a|x86_64)/libhongguotv\.so'
           sha256sum "$APK" | tee "$RUNNER_TEMP/apk-sha256.txt"
 
-      - name: Upload APK
+      - name: Upload APK and signing keystore
         uses: actions/upload-artifact@v4
         with:
           name: hongguo-tv-standard-custom-apk
           path: |
             android/app/build/outputs/apk/standard/release/app-standard-release.apk
             ${{ runner.temp }}/apk-sha256.txt
+            ${{ runner.temp }}/custom-release.keystore
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
