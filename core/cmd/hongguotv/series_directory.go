@@ -11,6 +11,16 @@ import (
 
 var errSeriesDetailIdentity = errors.New("详情返回的剧集与请求不一致")
 
+// Bounded retry budget for the single-detail fallback. The upstream endpoint
+// can intermittently answer with an empty body, a 5xx or a dropped connection;
+// a single failed attempt should not make the whole episode directory fail.
+// All attempts share the caller's overall 20s deadline - never extend it.
+const (
+	singleDetailAttempts   = 3
+	singleDetailTimeout    = 4 * time.Second
+	singleDetailRetryDelay = 250 * time.Millisecond
+)
+
 // A website preview is metadata, not a complete playback directory. In
 // particular, v1_ opaque web IDs must never enter the numeric App resolver.
 func completeSeriesDirectory(d Drama) bool {
@@ -95,14 +105,46 @@ func (c *passportClient) seriesDirectory(ctx context.Context, seriesID string) (
 	}
 	// This endpoint returns data.video_data, not data[seriesID].video_data.
 	// Keep its envelope explicit and apply the same full-directory checks.
-	payload, err = c.cloudJSON(ctx, seriesDetailSinglePath, http.MethodPost, nil, map[string]any{
-		"series_id": seriesID,
-		"biz_param": map[string]any{"caller_scene": "single_col", "detail_page_version": 0, "from_video_id": "", "need_all_video_definition": false, "need_mp4_align": false, "source": 4, "video_id_type": 1},
-	})
-	if err != nil {
-		return SeriesDetailResult{}, err
+	// Retry only transient failures (transport error, empty/garbage body or an
+	// incomplete directory). A parent cancellation/deadline is never retried.
+	// The strict parse below is unchanged: retries never weaken validation.
+	requestSingle := func(attemptCtx context.Context) (SeriesDetailResult, error) {
+		payload, err := c.cloudJSON(attemptCtx, seriesDetailSinglePath, http.MethodPost, nil, map[string]any{
+			"series_id": seriesID,
+			"biz_param": map[string]any{"caller_scene": "single_col", "detail_page_version": 0, "from_video_id": "", "need_all_video_definition": false, "need_mp4_align": false, "source": 4, "video_id_type": 1},
+		})
+		if err != nil {
+			return SeriesDetailResult{}, err
+		}
+		return parseSingleSeriesDirectory(payload, seriesID)
 	}
-	return parseSingleSeriesDirectory(payload, seriesID)
+
+	var lastErr error
+	for attempt := 0; attempt < singleDetailAttempts; attempt++ {
+		// Give each attempt its own short timeout, but never beyond the caller's
+		// remaining budget, so retries stay inside the overall 20s deadline.
+		attemptCtx, cancel := context.WithTimeout(ctx, singleDetailTimeout)
+		result, err := requestSingle(attemptCtx)
+		cancel()
+		if err == nil {
+			return result, nil
+		}
+		lastErr = err
+		// Parent cancelled or the overall deadline expired: stop immediately.
+		if ctx.Err() != nil {
+			return SeriesDetailResult{}, ctx.Err()
+		}
+		if attempt+1 < singleDetailAttempts {
+			timer := time.NewTimer(singleDetailRetryDelay * time.Duration(attempt+1))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return SeriesDetailResult{}, ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return SeriesDetailResult{}, lastErr
 }
 
 func parseAppSeriesDirectory(payload map[string]any, seriesID string) (SeriesDetailResult, error) {
