@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  CORE_VERSION: 0.2.188-custom
+  CORE_VERSION: 0.2.189-c1
   KEYSTORE_PASS: hongguo-custom-2026
 
 jobs:
@@ -73,7 +73,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: hongguo-custom-2026
           ANDROID_KEY_ALIAS: hongguo
           ANDROID_KEY_PASSWORD: hongguo-custom-2026
-          HONGGUO_CORE_VERSION: 0.2.188-custom
+          HONGGUO_CORE_VERSION: 0.2.189-c1
         run: gradle --no-daemon --max-workers=2 --stacktrace -p android assembleStandardRelease
 
       - name: Verify APK signature and native libs

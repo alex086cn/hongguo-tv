@@ -17,7 +17,7 @@ concurrency:
 
 env:
   PYTHONUTF8: "1"
-  TARGET_RELEASE: v0.2.188-custom.3
+  TARGET_RELEASE: v0.2.189-custom.1
 
 jobs:
   wasm-decoder:
