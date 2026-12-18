@@ -1,0 +1,97 @@
+name: build-windows-custom
+
+# Windows-only desktop build for the self-healing custom release.
+# Reuses the proven desktop build scripts and attaches the exact ZIP
+# to the existing custom release page, without the public mirrors or
+# the plain v0.2.188 tag that desktop.yml requires.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-custom
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: "1"
+  TARGET_RELEASE: v0.2.188-custom.3
+
+jobs:
+  wasm-decoder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Emscripten
+        run: |
+          git clone --depth 1 --branch 4.0.19 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 4.0.19
+          "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.19
+      - name: Build Windows software decoder from source
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          bash scripts/build_windows_wasm.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-wasm-runtime
+          path: desktop/wasm-runtime/*
+          retention-days: 1
+          compression-level: 0
+
+  build:
+    needs: [wasm-decoder]
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-wasm-runtime
+          path: desktop/wasm-runtime
+      - name: Read shared version
+        shell: bash
+        run: python3 scripts/desktop_metadata.py --github-env "$GITHUB_ENV"
+      - name: Test core and shared desktop UI
+        shell: bash
+        run: |
+          go test ./core/...
+          node --check core/cmd/hongguotv/ui/desktop.js
+          node --test tests/*.test.cjs
+          python3 -m unittest discover -s tests -p "test_*.py"
+      - name: Install pinned Wails CLI
+        shell: bash
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.11.0
+      - name: Build shell and Go core
+        shell: bash
+        env:
+          DESKTOP_PLATFORM: windows/amd64
+        run: bash scripts/build_desktop.sh
+      - name: Verify bundled native core
+        shell: bash
+        run: python3 scripts/verify_desktop_core.py desktop/build/bin/hongguo-tv-core.exe "$HONGGUO_CORE_VERSION"
+      - name: Keep Windows ZIP as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-zip
+          path: |
+            desktop/dist/*.zip
+            desktop/dist/*.sha256
+          retention-days: 7
+          if-no-files-found: error
+      - name: Attach Windows ZIP to custom release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TARGET_RELEASE" desktop/dist/*.zip desktop/dist/*.sha256 --clobber
