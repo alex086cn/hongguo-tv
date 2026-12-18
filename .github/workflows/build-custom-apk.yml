@@ -7,9 +7,9 @@ permissions:
   contents: write
 
 env:
-  CORE_VERSION: 0.2.189-c2
+  CORE_VERSION: 0.2.189-c3
   KEYSTORE_PASS: hongguo-custom-2026
-  TARGET_RELEASE: v0.2.189-custom.2
+  TARGET_RELEASE: v0.2.189-custom.3
 
 jobs:
   build-standard-release:
@@ -74,7 +74,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: hongguo-custom-2026
           ANDROID_KEY_ALIAS: hongguo
           ANDROID_KEY_PASSWORD: hongguo-custom-2026
-          HONGGUO_CORE_VERSION: 0.2.189-c2
+          HONGGUO_CORE_VERSION: 0.2.189-c3
         run: gradle --no-daemon --max-workers=2 --stacktrace -p android assembleStandardRelease
 
       - name: Verify APK signature and native libs
@@ -105,5 +105,5 @@ jobs:
         run: |
           set -e
           APK=android/app/build/outputs/apk/standard/release/app-standard-release.apk
-          cp "$APK" "hongguo-tv-0.2.189-c2-custom.apk"
-          gh release upload "$TARGET_RELEASE" hongguo-tv-0.2.189-c2-custom.apk "$RUNNER_TEMP/apk-sha256.txt" --clobber
+          cp "$APK" "hongguo-tv-0.2.189-c3-custom.apk"
+          gh release upload "$TARGET_RELEASE" hongguo-tv-0.2.189-c3-custom.apk "$RUNNER_TEMP/apk-sha256.txt" --clobber

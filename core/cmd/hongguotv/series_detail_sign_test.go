@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -12,32 +10,35 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-func assertDetailV5Request(t *testing.T, r *http.Request, body []byte) {
+// The series-detail endpoints take the player 551 signature family. The
+// offline V5/Medusa signer is rejected upstream with HTTP 200 + empty body.
+func assertDetailPlayerRequest(t *testing.T, r *http.Request, body []byte) {
 	t.Helper()
 	stamp, err := strconv.ParseUint(r.Header.Get("X-Khronos"), 10, 32)
 	if err != nil {
 		t.Fatal("metadata timestamp missing")
 	}
-	branch, _, digest := passportBranch(r.URL.RawQuery, body, uint32(stamp))
-	if branch&15 != 12 || r.Header.Get("X-Helios") == "" || r.Header.Get("X-Gorgon") != "" {
-		t.Error("metadata did not use the V5 profile")
+	_, _, digest := passportBranch(r.URL.RawQuery, body, uint32(stamp))
+	for _, header := range []string{"X-Gorgon", "X-Argus", "X-Ladon", "X-SS-Req-Ticket"} {
+		if r.Header.Get(header) == "" {
+			t.Errorf("metadata missing player signature header %s", header)
+		}
+	}
+	// X-Helios is part of the shared Passport envelope; the 551 playback
+	// profile only conflicts with the account Medusa signature.
+	if r.Header.Get("X-Medusa") != "" {
+		t.Error("metadata leaked the account Medusa signature")
 	}
 	if r.Header.Get("X-SS-STUB") != strings.ToUpper(hex.EncodeToString(digest[:])) {
 		t.Error("signature lost the exact transmitted body")
 	}
-	medusa, err := base64.StdEncoding.DecodeString(r.Header.Get("X-Medusa"))
-	if err != nil || len(medusa) < 4 || binary.LittleEndian.Uint32(medusa[:4])^uint32(stamp) != 5 {
-		t.Error("metadata Medusa version is not V5")
-	}
-	parts := strings.Split(r.URL.RawQuery, "&")
-	if !strings.HasPrefix(parts[len(parts)-1], "_rticket=") || !sort.StringsAreSorted(parts[:len(parts)-1]) {
-		t.Error("metadata query order changed")
+	if r.URL.Query().Get("_rticket") == "" || r.URL.Query().Get("ts") == "" {
+		t.Error("metadata lost signed time fields")
 	}
 }
 
@@ -78,7 +79,7 @@ func TestSeriesDetailV5EndpointIsolation(t *testing.T) {
 					t.Error("existing account attachment lost")
 				}
 				if tc.v5 {
-					assertDetailV5Request(t, r, actual)
+					assertDetailPlayerRequest(t, r, actual)
 				} else if r.Header.Get("X-Gorgon") == "" || r.Header.Get("X-Medusa") == "" {
 					t.Error("unrelated Passport profile changed")
 				}

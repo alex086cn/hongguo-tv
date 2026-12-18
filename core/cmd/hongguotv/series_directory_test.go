@@ -167,7 +167,7 @@ func TestSeriesDirectoryRepairsPreviewAndPreservesMetadata(t *testing.T) {
 				}
 				reads.Add(1)
 				var body map[string]any
-				if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil || body["series_id"] != directoryFixtureID || body["dr_scene"] != "preload" || r.Header.Get("X-Gorgon") != "" || r.Header.Get("X-Helios") == "" || r.Header.Get("X-Medusa") == "" || r.Header.Get("Cookie") != "" {
+				if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&body) != nil || body["series_id"] != directoryFixtureID || body["dr_scene"] != "preload" || r.Header.Get("X-Argus") == "" || r.Header.Get("X-Ladon") == "" || r.Header.Get("X-Medusa") != "" || r.Header.Get("Cookie") != "" {
 					t.Error("invalid signed anonymous directory request")
 				}
 				if mode == "app-down" {
@@ -345,7 +345,7 @@ func TestSeriesDirectorySingleFallback(t *testing.T) {
 					if r.Header.Get("Cookie") != "" || r.Header.Get("X-Tt-Token") != "" {
 						t.Fatal("anonymous directory borrowed user account")
 					}
-					assertDetailV5Request(t, r, actual)
+					assertDetailPlayerRequest(t, r, actual)
 					p := directoryFixture(t)
 					p["data"] = p["data"].(map[string]any)[directoryFixtureID]
 					if mode == "single-wrong" {

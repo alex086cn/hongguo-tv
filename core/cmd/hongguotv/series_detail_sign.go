@@ -3,7 +3,7 @@ package main
 import (
 	"net/http"
 	"net/url"
-	"sort"
+	"strconv"
 )
 
 const (
@@ -11,18 +11,16 @@ const (
 	seriesDetailSinglePath  = "/novel/player/video_detail/v1/"
 )
 
-// The existing Passport envelope now returns an empty body for this public
-// metadata endpoints. Reuse the proven V5 primitives, signing every existing
-// query field and the exact body; account and playback-model routes retain
-// their own profiles. Keep this endpoint choice separate from those signers.
+// The public series-detail endpoints belong to the player signature family,
+// just like video_tab. Both the offline V5/Medusa signer and the generic
+// Passport envelope are rejected upstream with HTTP 200 + an empty body, which
+// surfaced as "上游响应为空" / "集数加载失败：详情 HTTP 502" and made every
+// episode after the first one unreachable.
+//
+// Same device, same series_id, same payload A/B:
+//   player 551 Argus/Ladon -> 200, 81KB full series directory
+//   V5 / Passport / unsigned -> 200, 0 bytes
 func signSeriesDetailPreload(values url.Values, body []byte, stamp int64) (string, http.Header, error) {
-	keys := make([]string, 0, len(values)+1)
-	for key := range values {
-		if key != "_rticket" {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	keys = append(keys, "_rticket")
-	return signPlaybackV5Keys(values, body, stamp, keys)
+	values.Set("_rticket", strconv.FormatInt(stamp, 10))
+	return miniReelSignPlaybackRequest(values, body, stamp, values.Get("device_id"))
 }
