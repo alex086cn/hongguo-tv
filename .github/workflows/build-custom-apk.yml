@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   CORE_VERSION: 0.2.189-c1
   KEYSTORE_PASS: hongguo-custom-2026
+  TARGET_RELEASE: v0.2.189-custom.1
 
 jobs:
   build-standard-release:
@@ -96,3 +97,13 @@ jobs:
             ${{ runner.temp }}/custom-release.keystore
           if-no-files-found: error
           retention-days: 30
+
+      - name: Attach APK to custom release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          APK=android/app/build/outputs/apk/standard/release/app-standard-release.apk
+          cp "$APK" "hongguo-tv-0.2.189-c1-custom.apk"
+          gh release upload "$TARGET_RELEASE" hongguo-tv-0.2.189-c1-custom.apk "$RUNNER_TEMP/apk-sha256.txt" --clobber
