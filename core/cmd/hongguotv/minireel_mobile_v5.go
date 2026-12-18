@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -193,24 +194,35 @@ func (s *miniReelMobileV5Source) request(ctx context.Context, endpoint, vid, cod
 	return miniReelOptionsFromEnvelope(ctx, vid, envelope, s.client, codecMode, &diag)
 }
 
-// recoverVideoTab mirrors the upstream v7.7 recovery: the V5 POSTs and this
-// GET share one registered identity, while the GET uses the 7.4.3.32 query
-// profile and the v5 Medusa/Helios/Khronos signer. A missing/wrong VID keeps
-// the original empty error so another provider can make the next decision.
+// miniReelVideoTabPlayerSign builds the player-family (551 Argus/Ladon)
+// signature for the video_tab GET. video_tab belongs to the player signature
+// family: the offline V5/Medusa signer used to be sent here and upstream
+// rejected it with HTTP 200 + empty body. Same identity, same VID, same
+// endpoint A/B: player signer 21KB video_model, V5 signer and unsigned 0 bytes.
+func miniReelVideoTabPlayerSign(vid string, d miniReelDevice, stamp int64) (string, http.Header, error) {
+	params := miniReelMobileV5VideoTabParams(vid, d)
+	params.Set("_rticket", strconv.FormatInt(stamp, 10))
+	query, headers, err := miniReelSignPlaybackRequest(params, nil, stamp, d.deviceID)
+	if err != nil {
+		return "", nil, err
+	}
+	// A body-less GET has no Content-Type or SS-STUB.
+	headers.Del("X-SS-STUB")
+	headers.Del("Content-Type")
+	headers.Set("User-Agent", miniReelMobileV5RecoveryUA)
+	headers.Set("Accept", "application/json; charset=utf-8,application/x-protobuf")
+	return query, headers, nil
+}
+
+// recoverVideoTab sends the player-signed video_tab GET with the same
+// registered identity used by the V5 POSTs. A missing/wrong VID keeps the
+// original empty error so another provider can make the next decision.
 func (s *miniReelMobileV5Source) recoverVideoTab(ctx context.Context, vid, codecMode string, d miniReelDevice) ([]miniReelOption, error) {
 	stamp := time.Now().UnixMilli()
-	params := miniReelMobileV5VideoTabParams(vid, d)
-	keys := miniReelMobileV5VideoTabKeys()
-	query, headers, err := signPlaybackV5Keys(params, nil, stamp, keys)
+	query, headers, err := miniReelVideoTabPlayerSign(vid, d, stamp)
 	if err != nil {
 		return nil, err
 	}
-	// A body-less GET has no Content-Type or SS-STUB. The signer returns the
-	// latter for the generic profile, so remove it explicitly here.
-	headers.Del("X-SS-STUB")
-	headers.Set("User-Agent", miniReelMobileV5RecoveryUA)
-	headers.Set("Accept", "application/json; charset=utf-8")
-	headers.Set("Accept-Language", "zh-CN,zh;q=0.9")
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, miniReelVideoTabBase+miniReelVideoTabPath+"?"+query, nil)
 	if err != nil {
 		return nil, err
@@ -242,10 +254,6 @@ func (s *miniReelMobileV5Source) recoverVideoTab(ctx context.Context, vid, codec
 		return nil, errMiniReelVideoModelEmpty
 	}
 	return miniReelOptionsFromEnvelope(ctx, vid, envelope, s.client, codecMode, &playbackPreparationDiagnostic{Stage: "video_tab", Code: "VIDEO_TAB_JSON"})
-}
-
-func miniReelMobileV5VideoTabKeys() []string {
-	return []string{"aid", "app_name", "version_code", "version_name", "manifest_version_code", "channel", "device_platform", "device_type", "os_version", "update_version_code", "iid", "cdid", "device_id", "video_id", "video_id_type", "device_level", "need_all_video_definition", "need_mp4_align", "use_os_player", "video_platform", "source", "from_video_id", "_rticket"}
 }
 
 func miniReelMobileV5VideoTabParams(vid string, d miniReelDevice) url.Values {

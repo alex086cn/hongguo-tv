@@ -13,7 +13,10 @@ import (
 	"time"
 )
 
-func TestMiniReelVideoTabUsesOfficialGetShapeAndRegisteredCookies(t *testing.T) {
+// video_tab belongs to the player signature family. Sending the offline
+// V5/Medusa signer (or no signature at all) makes upstream answer HTTP 200
+// with an empty body. This guards the verified 551 Argus/Ladon shape.
+func TestMiniReelVideoTabUsesPlayerSignatureFamily(t *testing.T) {
 	device := miniReelDevice{
 		deviceID:  "1234567890123456789",
 		installID: "2234567890123456789",
@@ -48,18 +51,23 @@ func TestMiniReelVideoTabUsesOfficialGetShapeAndRegisteredCookies(t *testing.T) 
 				t.Errorf("query %s = %q, want %q", key, got, want)
 			}
 		}
-		if got := r.Header.Get("User-Agent"); got != miniReelPlaybackUA {
+		if got := r.Header.Get("User-Agent"); got != miniReelMobileV5RecoveryUA {
 			t.Errorf("User-Agent = %q", got)
 		}
-		if got := r.Header.Get("Accept"); got != "application/json; charset=utf-8" {
+		if got := r.Header.Get("Accept"); got != "application/json; charset=utf-8,application/x-protobuf" {
 			t.Errorf("Accept = %q", got)
 		}
-		if got := r.Header.Get("Cookie"); got != device.cookie {
-			t.Errorf("Cookie = %q, want %q", got, device.cookie)
+		for _, header := range []string{"X-Argus", "X-Ladon", "X-Gorgon", "X-Khronos", "X-SS-Req-Ticket"} {
+			if got := r.Header.Get(header); got == "" {
+				t.Errorf("missing player signature header %s", header)
+			}
 		}
-		for _, header := range []string{"X-Medusa", "X-Gorgon", "X-Argus", "X-Ladon"} {
+		if got := r.Header.Get("Sdk-Version"); got != "2" {
+			t.Errorf("Sdk-Version = %q, want 2", got)
+		}
+		for _, header := range []string{"X-Medusa", "X-SS-STUB", "Content-Type", "Cookie"} {
 			if got := r.Header.Get(header); got != "" {
-				t.Errorf("unexpected full signature header %s=%q", header, got)
+				t.Errorf("unexpected header %s=%q", header, got)
 			}
 		}
 		response := map[string]any{

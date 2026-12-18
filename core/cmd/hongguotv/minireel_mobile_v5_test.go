@@ -57,9 +57,14 @@ func TestMiniReelMobileV5RequestAndCompatibility(t *testing.T) {
 					} else {
 						recoveryIdentity = got
 					}
-					if r.Header.Get("X-Khronos") == "" || r.Header.Get("X-Helios") == "" || r.Header.Get("X-Medusa") == "" {
-						t.Error("video_tab recovery omitted signed headers")
+				for _, header := range []string{"X-Khronos", "X-Gorgon", "X-Argus", "X-Ladon", "X-SS-Req-Ticket"} {
+					if r.Header.Get(header) == "" {
+						t.Errorf("video_tab recovery omitted player signature header %s", header)
 					}
+				}
+				if r.Header.Get("X-Medusa") != "" {
+					t.Error("video_tab recovery leaked the account Medusa signature")
+				}
 					if r.Header.Get("User-Agent") != miniReelMobileV5RecoveryUA {
 						t.Errorf("video_tab recovery User-Agent = %q, want v7.7 profile", r.Header.Get("User-Agent"))
 					}

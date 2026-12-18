@@ -1681,56 +1681,18 @@ func miniReelVideoTabOptionsWithClient(ctx context.Context, vid, endpoint string
 	if err != nil {
 		return nil, err
 	}
-	stamp := time.Now().UnixMilli()
-	params := url.Values{
-		"_rticket":                  {strconv.FormatInt(stamp, 10)},
-		"ac":                        {"wifi"},
-		"aid":                       {"8662"},
-		"app_name":                  {"novelread"},
-		"channel":                   {"update_64"},
-		"cdid":                      {device.cdid},
-		"device_brand":              {"Redmi"},
-		"device_id":                 {device.deviceID},
-		"device_platform":           {"android"},
-		"device_type":               {"25053RT47C"},
-		"dpi":                       {"520"},
-		"dragon_device_type":        {"phone"},
-		"host_abi":                  {"arm64-v8a"},
-		"iid":                       {device.installID},
-		"is_android_pad_screen":     {"0"},
-		"language":                  {"zh"},
-		"manifest_version_code":     {"71332"},
-		"need_personal_recommend":   {"1"},
-		"os":                        {"android"},
-		"os_api":                    {"36"},
-		"os_version":                {"16"},
-		"resolution":                {"1280*2772"},
-		"player_so_load":            {"1"},
-		"pv_player":                 {"71332"},
-		"ssmix":                     {"a"},
-		"update_version_code":       {"71332"},
-		"version_code":              {"71332"},
-		"version_name":              {"7.1.3.32"},
-		"compliance_status":         {"0"},
-		"video_id":                  {vid},
-		"video_id_type":             {"0"},
-		"device_level":              {"1"},
-		"need_all_video_definition": {"1"},
-		"need_mp4_align":            {"0"},
-		"use_os_player":             {"0"},
-		"video_platform":            {"1024"},
-		"source":                    {"0"},
-		"from_video_id":             {""},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+params.Encode(), nil)
+	// video_tab requires the player-family (551 Argus/Ladon) signature on the
+	// 7.4.3.32 profile. An unsigned GET returns HTTP 200 with an empty body,
+	// which was the long-standing VIDEO_TAB_EMPTY / VIDEO_MODEL_EMPTY symptom.
+	query, headers, err := miniReelVideoTabPlayerSign(vid, device, time.Now().UnixMilli())
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", miniReelPlaybackUA)
-	req.Header.Set("Accept", "application/json; charset=utf-8")
-	if device.cookie != "" {
-		req.Header.Set("Cookie", device.cookie)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query, nil)
+	if err != nil {
+		return nil, err
 	}
+	req.Header = headers
 	diagnostic.Code = "VIDEO_TAB_TRANSPORT"
 	resp, err := miniReelNoRedirectClient(client, 35*time.Second).Do(req)
 	if err != nil {
