@@ -37,12 +37,14 @@ class VideoGeometryTests(unittest.TestCase):
                                      'scripts/verify_linux_playback.py',
                                      'scripts/linux_release_source.py',
                                      '.github/workflows/linux-appimage.yml',
+                                     '.github/workflows/desktop.yml',
                                      'tests/test_linux_playback_pictures.py',
                                      'scripts/linux_playback_probe.js']))
         for path in ('core/cmd/hongguotv/ui/app.js', 'desktop/main.go',
                      'scripts/build_linux_appimage.sh',
                      'docs/linux-appimage.md', 'go.mod'):
             self.assertFalse(harness_only([path]))
+            self.assertFalse(harness_only(['.github/workflows/desktop.yml', path]))
 
 
 @unittest.skipIf(Image is None, 'Pillow installed by native Linux validation')
@@ -58,6 +60,13 @@ class VideoPictureTests(unittest.TestCase):
         image = self.scene()
         ImageDraw.Draw(image).rectangle((480, 40, 800, 759), fill='black')
         self.assertTrue(picture_stats(image, sample())[1])
+
+    def test_dark_but_detailed_scene_still_counts_as_visible(self):
+        image = Image.new('RGB', (1280, 800), 'black')
+        ImageDraw.Draw(image).rectangle((250, 220, 870, 560), fill=(18, 15, 12))
+        stats, visible = picture_stats(image, sample())
+        self.assertLess(max(stats['mean_rgb']), 8)
+        self.assertTrue(visible)
 
     def test_black_and_solid_frames_still_fail(self):
         for color in ('black', 'white', (5, 5, 5)):

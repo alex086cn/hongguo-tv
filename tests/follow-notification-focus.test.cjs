@@ -35,6 +35,7 @@ function fixture(count = 3, options = {}) {
       addEventListener(name, fn) { this.listeners[name] = fn; },
       focus() { context.document.activeElement = this; }
     };
+    Object.defineProperty(n, 'className', { get() { return [...names].join(' '); }, set(value) { names.clear(); value.split(' ').filter(Boolean).forEach(name => names.add(name)); } });
     if (parent) parent.children.push(n);
     nodes.push(n);
     return n;
@@ -56,10 +57,10 @@ function fixture(count = 3, options = {}) {
   const tabs = node('follow-tabs', '', heading);
   const notificationsTab = node('follow-tab-notifications', 'follow-tab', tabs, 300, 60, 'button');
   notificationsTab.dataset.followView = 'notifications'; notificationsTab.dataset.focus = notificationsTab.id;
-  const follow = node('follow-tab-follow', 'follow-tab is-active', tabs, 450, 60, 'button');
-  follow.dataset.followView = 'follow'; follow.dataset.focus = follow.id;
-  const reservations = node('follow-tab-reservations', 'follow-tab', tabs, 600, 60, 'button');
+  const reservations = node('follow-tab-reservations', 'follow-tab', tabs, 450, 60, 'button');
   reservations.dataset.followView = 'reservations'; reservations.dataset.focus = reservations.id;
+  const follow = node('follow-tab-follow', 'follow-tab is-active', tabs, 600, 60, 'button');
+  follow.dataset.followView = 'follow'; follow.dataset.focus = follow.id;
   const actions = node('follow-actions', '', heading);
   const refresh = node('follow-refresh', 'follow-action', actions, 740, 60, 'button');
   const list = node('follow-list-view', '', root);
@@ -74,11 +75,11 @@ function fixture(count = 3, options = {}) {
   const reservation = node('reservation-online', 'reservation-tab is-active', reservationsView, 300, 120, 'button');
   const sidebar = node('sidebar-follows', 'side-item', null, 0, 60, 'button');
   const sidebarBadge = node('follow-sidebar-badge', 'side-notification-dot is-hidden', sidebar, 45, 52, 'span');
-  const plays = [], details = [];
+  const plays = [];
   for (let i = 0; i < count; i++) {
-    const row = node('row-' + i, 'follow-notification-row', notificationList, 300, 200 + i * 190);
-    plays.push(node('play-' + i, 'follow-notification-play', row, 300, 200 + i * 190, 'button'));
-    details.push(node('detail-' + i, 'follow-notification-detail', row, 900, 200 + i * 190, 'button'));
+    const row = node('row-' + i, 'follow-notification-row follow-notification-play', notificationList, 300, 200 + i * 190, 'button');
+    row.dataset.focus = 'follow-notice-play-' + i;
+    plays.push(row);
   }
 
   const context = vm.createContext({
@@ -105,22 +106,44 @@ function fixture(count = 3, options = {}) {
     zoneSelectors: {
       followTabs: '.follow-tab', followActions: '.follow-action',
       followNotifications: '.follow-notification-action',
-      followNotificationItems: '.follow-notification-play, .follow-notification-detail',
+      followNotificationItems: '.follow-notification-play',
       followItems: '.follow-card', reservationTabs: '.reservation-tab'
     },
     activeSidebar: () => sidebar,
     renderReservations() {}, queueTailCheck() {},
     notificationCheck() {}, renderMessage() {}, uiText: (key, fallback) => fallback,
+    renderRecordEmpty(container, title, copy) {
+      container.innerHTML = '';
+      const empty = node('generated-empty-' + nodes.length, 'record-empty-state', container, 300, 300);
+      const heading = node('generated-empty-heading-' + nodes.length, '', empty, 300, 300, 'strong');
+      heading.textContent = title;
+      if (copy) {
+        const detail = node('generated-empty-copy-' + nodes.length, '', empty, 300, 300, 'p');
+        detail.textContent = copy;
+      }
+      empty.textContent = title + (copy || '');
+      container.firstChild = empty;
+    },
     goFocus(n) { if (n && !n.disabled) context.document.activeElement = n; },
     listBoundary: () => null
   });
   vm.runInContext(slice('zoneOf', 'goFocus') + slice('moveWithinZone', 'accountKeypadOpen') +
     slice('renderNotificationBadge', 'updateFollowNotificationAccess') +
-    slice('renderFollowNotifications', 'acceptNotificationData') + slice('firstFollowViewFocus', 'submitSearch'), context);
-  return { c: context, root, notificationsTab, follow, reservations, refresh, actions, list, grid, view, readAll, notificationList, reservationsView, reservation, card, plays, details, sidebar, sidebarBadge, node, visible };
+    slice('renderFollowNotifications', 'acceptNotificationData') + slice('followEntryView', 'submitSearch'), context);
+  return { c: context, root, notificationsTab, follow, reservations, refresh, actions, list, grid, view, readAll, notificationList, reservationsView, reservation, card, plays, sidebar, sidebarBadge, node, visible };
 }
 
-test('follow page exposes three sibling tabs and a sidebar notification indicator', () => {
+test('follow page exposes three sibling tabs in visible and remote navigation order', () => {
+  const tabOrder = Array.from(html.matchAll(/<button[^>]*\bid="(follow-tab-(?:notifications|follow|reservations))"/g), m => m[1]);
+  assert.deepEqual(tabOrder, ['follow-tab-notifications', 'follow-tab-reservations', 'follow-tab-follow']);
+  assert.match(html, /id="follow-tabs"[^>]*aria-label="更新提醒、预约与追更"/);
+  assert.match(html, /class="follow-tab is-active"[^>]*id="follow-tab-reservations"[^>]*aria-selected="true"/);
+  assert.match(html, /class="reservations-view"[^>]*id="reservations-view"[^>]*aria-hidden="false"/);
+  assert.match(html, /class="is-hidden"[^>]*id="follow-list-view"[^>]*aria-hidden="true"/);
+  for (const [locale, label] of [['zh-CN', '更新提醒、预约与追更'], ['zh-TW', '更新提醒、預約與追更'], ['ja-JP', '更新通知、予約、フォロー']]) {
+    const localeSource = fs.readFileSync(require.resolve('../core/cmd/hongguotv/ui/locales/' + locale + '.js'), 'utf8');
+    assert.ok(localeSource.includes(label), locale);
+  }
   for (const [id, panel] of [['follow-tab-notifications', 'follow-notification-view'], ['follow-tab-follow', 'follow-list-view'], ['follow-tab-reservations', 'reservations-view']]) {
     const tag = html.match(new RegExp('<button[^>]*\\bid="' + id + '"[^>]*>'))?.[0];
     assert.ok(tag, `${id} has a stable DOM id`);
@@ -156,9 +179,10 @@ test('all three follow tabs switch sibling panels and keep the selected tab sync
   const f = fixture();
   assert.equal(f.c.zoneOf(f.refresh), 'followActions');
   assert.equal(f.c.zoneOf(f.readAll), 'followNotifications');
-  assert.equal(f.c.moveFrom(f.notificationsTab, 'right'), f.follow);
-  assert.equal(f.c.moveFrom(f.follow, 'right'), f.reservations);
-  assert.equal(f.c.moveFrom(f.reservations, 'left'), f.follow);
+  assert.equal(f.c.moveFrom(f.notificationsTab, 'right'), f.reservations);
+  assert.equal(f.c.moveFrom(f.reservations, 'right'), f.follow);
+  assert.equal(f.c.moveFrom(f.follow, 'left'), f.reservations);
+  assert.equal(f.c.moveFrom(f.reservations, 'left'), f.notificationsTab);
 
   f.c.switchFollowView('notifications');
   assert.equal(f.c.followView, 'notifications');
@@ -183,20 +207,21 @@ test('all three follow tabs switch sibling panels and keep the selected tab sync
   assert.equal(f.reservationsView.classList.contains('is-hidden'), true);
 });
 
-test('notification rows retain play/detail columns and return focus to the tab or enabled header action', () => {
+test('each notification row is one focus target; arrows move vertically and return to header/sidebar', () => {
   const f = fixture();
   f.c.switchFollowView('notifications');
-  assert.equal(f.c.moveFrom(f.plays[0], 'right'), f.details[0]);
-  assert.equal(f.c.moveFrom(f.details[0], 'left'), f.plays[0]);
+  assert.equal(f.c.moveFrom(f.plays[0], 'right'), null, 'no second action or empty right column');
+  assert.equal(f.c.moveFrom(f.plays[0], 'left'), f.sidebar);
   assert.equal(f.c.moveFrom(f.plays[0], 'up'), f.readAll);
+  assert.equal(f.c.focusables(f.c.zoneSelectors.followNotificationItems).length, f.plays.length);
   for (let i = 0; i < f.plays.length; i++) {
-    if (i) {
-      assert.equal(f.c.moveFrom(f.plays[i], 'up'), f.plays[i - 1]);
-      assert.equal(f.c.moveFrom(f.details[i], 'up'), f.details[i - 1]);
-    }
+    if (i) assert.equal(f.c.moveFrom(f.plays[i], 'up'), f.plays[i - 1]);
     assert.equal(f.c.moveFrom(f.plays[i], 'down'), f.plays[i + 1] || f.plays[i]);
-    assert.equal(f.c.moveFrom(f.details[i], 'down'), f.details[i + 1] || f.details[i]);
+    assert.equal(f.c.moveFrom(f.plays[i], 'right'), null);
+    assert.equal(f.c.moveFrom(f.plays[i], 'left'), f.sidebar);
   }
+  f.readAll.disabled = true;
+  assert.equal(f.c.moveFrom(f.plays[0], 'up'), f.notificationsTab);
 
   const empty = fixture(0, { loggedIn: true, unread: 0 });
   empty.c.switchFollowView('notifications');
@@ -219,7 +244,7 @@ test('logged-out reminders show a login hint without hiding any of the three tab
 
 test('focusing a notification keeps the complete row outline inside the scroll viewport', () => {
   const f = fixture();
-  const row = f.plays[0].parent;
+  const row = f.plays[0];
   const list = { scrollTop: 100, getBoundingClientRect: () => ({ top: 200, bottom: 600 }) };
   f.c.followNotificationList = list;
   f.c.keepNotificationActionVisible(f.plays[0]);
@@ -231,8 +256,24 @@ test('focusing a notification keeps the complete row outline inside the scroll v
   f.plays[0].listeners.focus(); assert.equal(list.scrollTop, 100);
 });
 
-test('repeated account polls preserve the focused reminder action and its scroll position', async () => {
-  for (const column of ['plays', 'details']) {
+test('first and last fitting reminders reach both real scroll boundaries including padding', () => {
+  const f = fixture();
+  const [first, middle, last] = f.plays;
+  const list = { firstElementChild: first, lastElementChild: last, clientHeight: 300, scrollHeight: 750, scrollTop: 120, getBoundingClientRect: () => ({ top: 100, bottom: 400 }) };
+  f.c.followNotificationList = list;
+  for (const row of f.plays) f.c.keepNotificationActionVisible(row);
+  first.listeners.focus();
+  assert.equal(list.scrollTop, 0);
+  last.listeners.focus();
+  assert.equal(list.scrollTop, 450);
+  list.scrollTop = 210;
+  middle.getBoundingClientRect = () => ({ top: 200, bottom: 304 });
+  middle.listeners.focus();
+  assert.equal(list.scrollTop, 210);
+});
+
+test('repeated account polls preserve the focused reminder row and its scroll position', async () => {
+  {
     const f = fixture();
     const account = { logged_in: true, profile: { uid: 'test-account' }, sync: { last_sync: 1 } };
     f.c.followView = 'notifications';
@@ -255,7 +296,7 @@ test('repeated account polls preserve the focused reminder action and its scroll
     vm.runInContext(slice('updateFollowNotificationAccess', 'notificationCanPopup') +
       slice('acceptAccountStatus', 'renderAccount') + slice('pollAccount', 'accountRequest'), f.c);
 
-    const target = f[column][1];
+    const target = f.plays[1];
     f.c.goFocus(target);
     f.notificationList.scrollTop = 140;
     const rows = f.notificationList.children.slice();
@@ -272,7 +313,7 @@ test('repeated account polls preserve the focused reminder action and its scroll
 
     for (let i = 0; i < 20; i++) await f.c.pollAccount();
     assert.equal(polls, 20);
-    assert.equal(f.c.document.activeElement, target, column + ' keeps the same focused DOM node');
+    assert.equal(f.c.document.activeElement, target, 'keeps the same focused row node');
     assert.equal(redraws, 0, 'unchanged account status does not rebuild reminder cards');
     assert.deepEqual(f.notificationList.children, rows);
     assert.equal(f.notificationList.scrollTop, 140);
@@ -307,4 +348,115 @@ test('a reminder response from the previous account is discarded after an accoun
   assert.equal(await pending, false);
   assert.equal(accepted, 0);
   assert.equal(context.notificationCheckBusy, false);
+});
+
+test('rendered reminder is a full-width button with timestamp and direct mark-read/play action', () => {
+  const f = fixture(0, { unread: 1 });
+  const calls = [];
+  f.c.followNotificationItems = [{ id: 'notice-42', series_id: 'series-42', title: '测试短剧', created_at: 1, message: '《测试短剧》更新到第80集',
+    drama: { series_id: 'series-42', title: '测试短剧', episode_count: 80, intro: '不应出现的简介', heat: '不应出现的热度' } }];
+  f.c.setContentLabel = (node, text) => node.setAttribute('aria-label', text);
+  f.c.setContentText = (node, text) => { node.textContent = text; };
+  f.c.setCover = () => {};
+  f.c.dramaMeta = () => '全80集';
+  f.c.formatNotificationTime = () => '12/25 09:00';
+  f.c.markNotificationRead = id => calls.push(['read', id]);
+  f.c.startPlayer = (item, row) => calls.push(['play', item.series_id, row]);
+  f.c.openDetail = () => assert.fail('reminder should not open details');
+  f.c.renderFollowNotifications();
+  const row = f.notificationList.children[0];
+  assert.equal(row.tagName, 'BUTTON');
+  assert.equal(row.classList.contains('follow-notification-row'), true);
+  assert.equal(row.classList.contains('follow-notification-play'), true);
+  assert.equal(row.classList.contains('is-unread'), true);
+  assert.equal(row.attributes['aria-label'], '播放：测试短剧 · 更新到第80集');
+  assert.equal(row.dataset.focus, 'follow-notice-play-notice-42');
+  assert.equal(row.children.length, 1, 'one content block, no extra button');
+  const copy = row.children[0].children[1];
+  assert.deepEqual(copy.children.map(child => [child.className, child.textContent]), [
+    ['follow-notification-title', '测试短剧'],
+    ['follow-notification-message', '更新到第80集']
+  ]);
+  assert.equal(row.children[0].children[2].tagName, 'TIME');
+  assert.equal(row.children[0].children[2].textContent, '12/25 09:00');
+  row.listeners.click();
+  assert.deepEqual(calls, [['read', 'notice-42'], ['play', 'series-42', row]]);
+  assert.doesNotMatch(source, /follow-notification-detail|follow-notice-detail-/);
+  assert.doesNotMatch(appCss + compatCss, /follow-notification-detail/);
+  const rowCss = appCss.match(/\.follow-notification-row \{([^}]+)\}/)[1];
+  assert.match(rowCss, /display: block;/);
+  assert.match(rowCss, /width: 100%;/);
+  assert.match(rowCss, /min-height: 104px;/);
+  assert.match(appCss, /\.follow-notification-image \{[^}]*width: 60px; height: 90px;/);
+  assert.match(appCss, /\.follow-notification-message \{[^}]*font-size: 17px;/);
+  assert.doesNotMatch(rowCss, /grid-template-columns/);
+  assert.match(appCss, /\.follow-notification-time \{[^}]*text-align: right/);
+  assert.match(appCss, /\.follow-notification-play\.is-focused,[^}]*box-shadow: 0 0 0 3px #fff/);
+});
+
+test('mark read posts the notification ID, accepts data without moving playback focus, rejects stale account response', async () => {
+  let account = 'account-a', state = [];
+  let resolveRequest;
+  const context = vm.createContext({
+    notificationGeneration: 0, notificationAccountKey: () => account,
+    fetchData: (url, options) => {
+      state.push(['request', url, options.method, JSON.parse(options.body)]);
+      return new Promise(resolve => { resolveRequest = resolve; });
+    },
+    acceptNotificationData: data => state.push(['read-data', data]),
+    goFocus: () => assert.fail('mark-read response must not force focus back from playback'),
+    showNotice: () => assert.fail('request succeeded')
+  });
+  vm.runInContext(slice('markNotificationRead', 'isPlaybackPage'), context);
+  const pending = context.markNotificationRead('notice-42');
+  assert.deepEqual(state[0], ['request', '/api/v1/notifications', 'POST', { id: 'notice-42' }]);
+  const data = { items: [{ id: 'notice-42', read: true }], unread_count: 0 };
+  resolveRequest(data);
+  await pending;
+  assert.deepEqual(state[1], ['read-data', data]);
+  const stale = context.markNotificationRead('notice-43');
+  account = 'account-b'; context.notificationGeneration++;
+  resolveRequest({ items: [{ id: 'notice-43', read: true }] });
+  await stale;
+  assert.equal(state.filter(item => item[0] === 'read-data').length, 1);
+});
+
+test('returning from player locates the same reminder after mark-read and activation rebuilds rows', () => {
+  const original = { classList: { contains: c => c === 'follow-notification-play' }, dataset: { focus: 'follow-notice-play-42' } };
+  const first = { dataset: { focus: 'follow-notice-play-01' } };
+  const same = { dataset: { focus: 'follow-notice-play-42' } };
+  const sidebar = {};
+  let focus = null, mode = 'player', visibleRows = [];
+  const context = vm.createContext({
+    playerReturnPage: 'follows', playerReturnFocus: original, followView: 'notifications',
+    document: { querySelector: () => sidebar, contains: () => false },
+    activatePage(item, restoring) { assert.equal(item, sidebar); assert.equal(restoring, true); mode = 'follows'; visibleRows = [first, same]; },
+    pageMode: () => mode, focusables: selector => { assert.equal(selector, '.follow-notification-play'); return visibleRows; },
+    firstNotificationFocus: () => first, firstContentFocus: () => assert.fail('must return to reminder, not the tab'),
+    goFocus(target) { focus = target; }
+  });
+  vm.runInContext(slice('leavePlayer', 'handlePlayerContextClick'), context);
+  context.leavePlayer();
+  assert.equal(focus, same);
+  assert.equal(context.playerReturnFocus, null);
+  context.playerReturnPage = 'follows'; context.playerReturnFocus = original;
+  context.activatePage = () => { visibleRows = [first]; };
+  context.leavePlayer();
+  assert.equal(focus, first, 'missing reminder falls back to the first visible row');
+});
+
+test('fresh follow entry prioritizes known unread reminders, otherwise reservations, while player return keeps the original tab', () => {
+  const f = fixture(3,{loggedIn:true,unread:0});
+  assert.match(source, /switchFollowView\(followEntryView\(restoring\), false, restoring\)/);
+  assert.equal(f.c.followEntryView(false), 'reservations');
+  f.c.followNotificationUnread = 3;
+  assert.equal(f.c.followEntryView(false), 'notifications');
+  for (const tab of ['notifications','reservations','follow']) {
+    f.c.followView = tab;
+    assert.equal(f.c.followEntryView(true), tab);
+  }
+  f.c.followNotificationUnread = 0;
+  assert.equal(f.c.followEntryView(false), 'reservations');
+  const guest = fixture(3,{loggedIn:false,unread:4});
+  assert.equal(guest.c.followEntryView(false), 'reservations', 'do not route on another account’s unread count');
 });

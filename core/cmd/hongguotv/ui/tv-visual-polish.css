@@ -1,0 +1,118 @@
+/* Android TV, webOS and the standalone TV preview. Desktop keeps its existing
+   list density and controls; no rules affect the primary navigation rail. */
+
+/* Reserve the same two-line title height for long and short names. Fixed
+   line-height/height clips safely even if line-clamp is unavailable. */
+html:not(.desktop-shell) .search-result-card-title,
+html:not(.desktop-shell) .new-card-title,
+html:not(.desktop-shell) .library-card-title,
+html:not(.desktop-shell) .actor-work-title,
+html:not(.desktop-shell) .follow-card-copy strong,
+html:not(.desktop-shell) .related-card strong,
+html:not(.desktop-shell) .end-recommendation-card strong {
+  display: block;
+  display: -webkit-box;
+  height: 46px;
+  overflow: hidden;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 23px;
+  white-space: normal;
+  word-wrap: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+html:not(.desktop-shell) .search-result-card-title,
+html:not(.desktop-shell) .new-card-title,
+html:not(.desktop-shell) .library-card-title,
+html:not(.desktop-shell) .actor-work-title {
+  margin: 8px 0 3px;
+  padding: 0 4px;
+}
+html:not(.desktop-shell) .related-card strong {
+  margin: 7px 0 0;
+  padding: 0 9px;
+}
+html:not(.desktop-shell) .search-result-card-meta,
+html:not(.desktop-shell) .new-card-meta,
+html:not(.desktop-shell) .library-card-meta,
+html:not(.desktop-shell) .actor-work-meta,
+html:not(.desktop-shell) .ai-search-result-reason,
+html:not(.desktop-shell) .follow-card-copy > span:not(.follow-card-status),
+html:not(.desktop-shell) .related-card > span:not(.drama-poster),
+html:not(.desktop-shell) .end-recommendation-card small {
+  color: #c4c5d0;
+  font-size: 14px;
+}
+html:not(.desktop-shell) .new-card-episodes,
+html:not(.desktop-shell) .library-card-time { font-size: 13px; }
+html:not(.desktop-shell) .library-card-time { color: #aaacb8; }
+html:not(.desktop-shell) .library-progress { height: 4px; background: #50515e; }
+html:not(.desktop-shell) .library-progress > span { background: #ff7997; }
+
+/* The lower information block already includes the current episode, total
+   count, introduction and optional ranking badge. Keep that block and the
+   upper-right feed counter; remove only the duplicate upper-left copy in the
+   recommendation feed. Existing control-hidden/transition states stay in app.css. */
+html:not(.desktop-shell) .app-shell[data-mode="recommend"] .hero.is-feed .hero-top-copy {
+  display: none;
+}
+
+/* TV keeps the original immediate inline filter selection, not a modal.
+   Leave a clear gap from its last control to the first result row. */
+html:not(.desktop-shell) #rank-filter-open { display: none; }
+html:not(.desktop-shell) .rank-list-heading { align-items: center; }
+html:not(.desktop-shell) .rank-list-heading strong { flex: 0 0 auto; }
+html:not(.desktop-shell) .rank-list-heading > span {
+  min-width: 0;
+  overflow: hidden;
+  color: #abaeba;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html:not(.desktop-shell) .rank-filter-panel { margin-bottom: 0; }
+html:not(.desktop-shell) .rank-filter-panel.is-direct .rank-panels { margin-bottom: 0; }
+/* Keep the 3px external TV focus outlines clear of the filter and adjacent
+   rows. Use the same quiet card surface as calendar and update reminders.
+   A quiet 1px outline defines normal cards; the active focus ring is distinct. */
+html:not(.desktop-shell) .rank-list { padding-top: 12px; gap: 12px; }
+html:not(.desktop-shell) .rank-row {
+  grid-template-columns: 36px 80px minmax(0, 1fr);
+  gap: 14px;
+  min-height: 138px;
+  padding: 8px 12px 8px 6px;
+  background: #1d1e27;
+  border: 1px solid #30313c;
+  border-radius: 10px;
+  scroll-margin: 12px;
+}
+html:not(.desktop-shell) .rank-row-image { display: block; width: 80px; height: 120px; border-radius: 8px; }
+html:not(.desktop-shell) .rank-row-heat:empty { display: none; }
+html:not(.desktop-shell) .rank-row-copy { gap: 5px; }
+html:not(.desktop-shell) .rank-row.is-focused,
+html:not(.desktop-shell) .rank-row:focus:not(.pointer-focus-muted) {
+  background: #272832;
+  border-color: #fff;
+  box-shadow: 0 0 0 3px #fff;
+}
+/* Ordinary list cards share the same low-contrast 1px outline.
+   Preserve the dedicated unread reminder border and all external focus rings. */
+html:not(.desktop-shell) .publication-row,
+html:not(.desktop-shell) .follow-notification-row:not(.is-unread) { border-color: #30313c; }
+html:not(.desktop-shell) .rank-row-title { font-size: 20px; }
+html:not(.desktop-shell) .rank-row-meta { color: #c1c3ce; font-size: 14px; }
+html:not(.desktop-shell) .rank-row-intro { color: #aeb1bf; font-size: 14px; }
+
+/* Legacy WebView without Grid, aspect-ratio or flex gap uses the same row
+   geometry. Apply after compat.css, and do not double-space modern engines. */
+html.legacy-grid:not(.desktop-shell) .rank-row { gap: 0; }
+html.legacy-grid:not(.desktop-shell) .rank-row-rank { flex-basis: 36px; }
+html.legacy-grid:not(.desktop-shell) .rank-row-image,
+html.legacy-grid:not(.desktop-shell) .rank-row > .drama-poster { flex-basis: 80px; width: 80px; }
+html.legacy-grid:not(.desktop-shell) .rank-row > * + * { margin-left: 14px; }
+html.legacy-aspect:not(.desktop-shell) .rank-row > .drama-poster { height: 120px; }
+html.legacy-flex-gap:not(.desktop-shell) .rank-list,
+html.legacy-flex-gap:not(.desktop-shell) .rank-row-copy { gap: 0; }
+html.legacy-flex-gap:not(.desktop-shell) .rank-row + .rank-row { margin-top: 12px; }
+html.legacy-flex-gap:not(.desktop-shell) .rank-row-copy > * + * { margin-top: 5px; }

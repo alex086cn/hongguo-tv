@@ -56,6 +56,8 @@
   var playbackIdentity = newPlaybackIdentity();
   var registeredSingleIdentity = newRegisteredSingleIdentity();
   var mobileV5Identity = newPlaybackIdentity();
+  var seriesDirectoryIdentity = newPlaybackIdentity(singleProfile);
+  var seriesDirectoryPlayer = require('./series-directory-player');
   function newRegisteredSingleIdentity() { return createPlaybackIdentity(function (signal) {
     return registeredSingleProfile.register(function (target, method, headers, body, limit) { return requestBuffer(target,method,headers,body,limit,signal,8000); });
   }); }
@@ -237,6 +239,52 @@
       });
     }
     return next();
+  }
+
+  function directoryRetryDelay(signal) {
+    return new Promise(function (resolve, reject) {
+      var timer;
+      var finished = false;
+      function finish(error) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', aborted);
+        if (error) reject(error); else resolve();
+      }
+      function aborted() { finish(preparationCancelled()); }
+      timer = setTimeout(function () {
+        if (signal && signal.aborted || playbackIdentityClosed) finish(preparationCancelled());
+        else finish();
+      }, 300);
+      if (signal) {
+        signal.addEventListener('abort', aborted);
+        if (signal.aborted) aborted();
+      }
+    });
+  }
+
+  function seriesPlayerDirectory(seriesID, signal, attempt) {
+    attempt = attempt || 1;
+    return seriesDirectoryIdentity.get(signal).then(function (device) {
+      if (signal && signal.aborted || playbackIdentityClosed) throw preparationCancelled();
+      var built = seriesDirectoryPlayer.build(device, seriesID);
+      return requestBuffer(built.url, built.method, built.headers, built.body, 8 * 1024 * 1024, signal, 5000).then(function (response) {
+        if (response.status < 200 || response.status >= 300) {
+          throw fail('红果分集目录接口 HTTP ' + response.status, response.status, 'SERIES_DIRECTORY_HTTP');
+        }
+        if (!response.body.length) throw fail('红果分集目录接口返回空响应', 502, 'SERIES_DIRECTORY_EMPTY');
+        try { return parseExactJSON(response.body.toString('utf8')); }
+        catch (error) { throw fail('红果分集目录响应不是有效 JSON', 502, 'SERIES_DIRECTORY_RESPONSE'); }
+      });
+    }).catch(function (error) {
+      if (signal && signal.aborted || playbackIdentityClosed || error.name === 'AbortError') throw preparationCancelled();
+      var retryable = error.code === 'SERIES_DIRECTORY_EMPTY' || error.code === 'UPSTREAM_TIMEOUT' ||
+        error.code === 'ECONNRESET' || error.code === 'ETIMEDOUT' ||
+        error.code === 'SERIES_DIRECTORY_HTTP' && [408, 425, 429, 500, 502, 503, 504].indexOf(Number(error.status)) >= 0;
+      if (!retryable || attempt >= 2) throw error;
+      return directoryRetryDelay(signal).then(function () { return seriesPlayerDirectory(seriesID, signal, attempt + 1); });
+    });
   }
 
   function publicJSON(pathName, values) {
@@ -2057,8 +2105,13 @@
         return signedJSON('/novel/player/video_detail/v1/', 'POST', {}, {
           series_id: seriesID,
           biz_param: { caller_scene: 'single_col', detail_page_version: 0, from_video_id: '', need_all_video_definition: false, need_mp4_align: false, source: 4, video_id_type: 1 }
-        }, { attempts: 1, timeout: 12000, signal: directoryCancel.signal }).then(function (payload) {
+        }, { attempts: 1, timeout: 5000, signal: directoryCancel.signal }).then(function (payload) {
           return seriesDirectory.parseSingle(payload, seriesID);
+        }).catch(function () {
+          if (directoryCancel.signal.aborted) throw fail('分集目录读取超时，请重试', 504, 'DETAIL_TIMEOUT');
+          return seriesPlayerDirectory(seriesID, directoryCancel.signal).then(function (payload) {
+            return seriesDirectory.parse(payload, seriesID);
+          });
         });
       }).then(function (parsed) {
         if (directoryCancel.signal.aborted) throw fail('分集目录读取超时，请重试', 504, 'DETAIL_TIMEOUT');
@@ -2206,18 +2259,50 @@
     });
   }
 
-  function engagement(seriesID, vid) {
-    if (!validID(seriesID) || !validID(vid)) return Promise.reject(fail('短剧或视频 ID 无效'));
-    return signedJSON('/novel/player/multi_video_detail/preload/v1', 'POST', {}, { dr_scene: 'preload', series_id: seriesID, biz_param: { detail_page_version: 0, disable_digg_stat: false, disable_video_relate_book: false, need_all_video_definition: false, need_mp4_align: false, source: 7, use_os_player: false, use_server_dns: false } }).then(function (payload) {
-      var data = payload && payload.data || {}; var series = data[seriesID] || {}; var video = series.video_data || {};
-      var out = { series_id: seriesID, vid: vid, likes: null, favorites: number(video.followed_cnt), comments: null, episode_cover: '' };
+  function engagementCount(value) {
+    var count;
+    if (typeof value === 'string') {
+      if (!/^(0|[1-9][0-9]*)$/.test(value)) return null;
+      count = Number(value);
+    } else if (typeof value === 'number') count = value;
+    else return null;
+    if (!isFinite(count) || Math.floor(count) !== count || count < 0 || count > 9007199254740991) return null;
+    return count;
+  }
+  function playerSeriesEngagement(seriesID, vid) {
+    return seriesPlayerDirectory(seriesID, null, 1).then(function (payload) {
+      var parsed = seriesDirectory.parse(payload, seriesID);
+      var video = parsed.video || {};
+      var rows = Array.isArray(video.video_list) ? video.video_list : [];
+      var match = null;
+      rows.forEach(function (row) {
+        if (String(row.vid) !== vid) return;
+        if (match) throw fail('player batch 包含重复的当前集', 502, 'ENGAGEMENT_IDENTITY');
+        if (row.series_id != null && String(row.series_id) !== seriesID ||
+            row.series_id_str != null && String(row.series_id_str) !== seriesID) {
+          throw fail('player batch 当前集身份不一致', 502, 'ENGAGEMENT_IDENTITY');
+        }
+        match = row;
+      });
+      if (!match) throw fail('player batch 未返回当前集统计', 502, 'ENGAGEMENT_MISSING_EPISODE');
+      var out = {
+        series_id: seriesID,
+        vid: vid,
+        likes: engagementCount(match.digged_count),
+        favorites: engagementCount(video.followed_cnt),
+        comments: engagementCount(match.comment_count),
+        episode_cover: first(match.episode_cover)
+      };
       var badge = rankBadge(video);
       if (badge) out.rank_badge = badge;
       var metadata = { content_type: first(video.content_type), video_category_type: first(video.video_category_type), tags: dramaTags(video) };
       if (metadata.content_type || metadata.video_category_type || metadata.tags.length) out.metadata = metadata;
-      (Array.isArray(video.video_list) ? video.video_list : []).forEach(function (row) { if (String(row.vid) === vid) { out.likes = number(row.digged_count); out.comments = number(row.comment_count); out.episode_cover = first(row.episode_cover); } });
       return out;
     });
+  }
+  function engagement(seriesID, vid) {
+    if (!validID(seriesID) || !validID(vid)) return Promise.reject(fail('短剧或视频 ID 无效'));
+    return playerSeriesEngagement(seriesID, vid);
   }
 
   function discussion(seriesID, vid, query, danmaku) {
@@ -2419,11 +2504,11 @@
     startCache: function () {
       // Luna may wake the same JS Service instance after shutdown, without
       // restarting its process. Never leave its playback identity closed.
-      if (playbackIdentityClosed) { playbackIdentity = newPlaybackIdentity(); registeredSingleIdentity = newRegisteredSingleIdentity(); mobileV5Identity = newPlaybackIdentity(); profileIdentity = newPlaybackIdentity(); playbackIdentityClosed = false; }
+      if (playbackIdentityClosed) { playbackIdentity = newPlaybackIdentity(); registeredSingleIdentity = newRegisteredSingleIdentity(); mobileV5Identity = newPlaybackIdentity(); seriesDirectoryIdentity = newPlaybackIdentity(singleProfile); profileIdentity = newPlaybackIdentity(); playbackIdentityClosed = false; }
       ensureCacheRoot(); mediaCache.start();
     },
     closeCache: function () {
-      playbackIdentityClosed = true; playbackIdentity.close(); registeredSingleIdentity.close(); mobileV5Identity.close(); profileIdentity.close();
+      playbackIdentityClosed = true; playbackIdentity.close(); registeredSingleIdentity.close(); mobileV5Identity.close(); seriesDirectoryIdentity.close(); profileIdentity.close();
       sourceMemory.clear();
       Object.keys(jobs).forEach(function (key) { jobs[key].resolveCancel.abort('PLAYBACK_PREPARATION_CANCELLED'); });
       Object.keys(fullDownloads).forEach(function (key) { fullDownloads[key].cancel.abort('PLAYBACK_PREPARATION_CANCELLED'); });

@@ -14,6 +14,166 @@ import (
 	"time"
 )
 
+func TestAccountIDsRejectAllZeroAndCloudSyncSkipsDeletedRows(t *testing.T) {
+	for _, id := range []string{"0", "00", "0000000000000000000"} {
+		if validID(id) {
+			t.Fatalf("all-zero ID accepted: %q", id)
+		}
+	}
+	for _, id := range []string{"1", "000123", "7690163276214176792"} {
+		if !validID(id) {
+			t.Fatalf("valid ID rejected: %q", id)
+		}
+	}
+
+	c, close := listFixtureClient(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/reading/bookapi/read_history/list/v":
+			ioJSON(w, `{"code":0,"data":{"data_list":[
+				{"book_id_str":"000000","vid":"000000","vid_index":1,"read_timestamp_ms":1700000000000},
+				{"book_id_str":"7690163276214176792","vid":"7654933376318589977","vid_index":1,"read_timestamp_ms":1700000000000,"is_deleted":true},
+				{"book_id_str":"7690163276214176794","vid":"7654933376318589977","vid_index":1,"read_timestamp_ms":1700000000000}
+			],"has_more":false}}`)
+		case "/reading/bookapi/bookshelf/video/list/v":
+			ioJSON(w, `{"code":0,"data":{"video_shelf_info":[
+				{"series_id":"000000","collect_time":1700000000},
+				{"series_id":"7690163276214176792","deleted":"1","collect_time":1700000000},
+				{"series_id":"7690163276214176794","collect_time":1700000000}
+			]}}`)
+		case "/novel/player/multi_video_detail/preload/v1", "/reading/bookapi/read_progress/get/v":
+			ioJSON(w, `{"code":0,"data":{},"video_data":[]}`)
+		default:
+			t.Errorf("unexpected cloud route: %s", r.URL.Path)
+		}
+	})
+	defer close()
+	snapshot, err := c.pullLibrary(context.Background(), "123456789", LibraryData{}, nil)
+	if err != nil || len(snapshot.Entries) != 1 || snapshot.Entries[0].Drama.SeriesID != "7690163276214176794" {
+		t.Fatalf("invalid/deleted cloud rows were not filtered: entries=%+v err=%v", snapshot.Entries, err)
+	}
+}
+
+func TestCloudRowIDSkipsZeroAndUsesFallbackFields(t *testing.T) {
+	for _, row := range []map[string]any{
+		{"book_id_str": "0", "book_id": fixtureSeries},
+		{"series_id_str": "0", "series_id": fixtureSeries},
+		{"id": fixtureSeries},
+	} {
+		if got := cloudRowID(row); got != fixtureSeries {
+			t.Fatalf("cloudRowID(%v) = %q, want %q", row, got, fixtureSeries)
+		}
+	}
+	if got := cloudRowID(map[string]any{"book_id_str": "0", "series_id": "0000"}); got != "0" {
+		t.Fatalf("all-zero fallback changed unexpectedly: %q", got)
+	}
+}
+
+func TestCloudPullUsesFallbackIDs(t *testing.T) {
+	c, close := listFixtureClient(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/reading/bookapi/read_history/list/v":
+			ioJSON(w, fmt.Sprintf(`{"code":0,"data":{"data_list":[{"book_id_str":"0","book_id":%q,"book_name":"回退历史","vid":%q,"vid_index":1,"read_timestamp_ms":1700000000000}],"has_more":false}}`, fixtureSeries, fixtureVideo))
+		case "/reading/bookapi/bookshelf/video/list/v":
+			ioJSON(w, fmt.Sprintf(`{"code":0,"data":{"video_shelf_info":[{"series_id_str":"0","series_id":%q,"collect_time":1700000000}]}}`, fixtureSeries))
+		case "/reading/bookapi/read_progress/get/v":
+			ioJSON(w, `{"code":0,"video_data":[]}`)
+		case "/novel/player/multi_video_detail/preload/v1":
+			ioJSON(w, fmt.Sprintf(`{"code":0,"data":{%q:{"video_data":{"series_id_str":"0","series_id":%q,"series_title":"回退收藏"}}}}`, fixtureSeries, fixtureSeries))
+		default:
+			t.Errorf("unexpected cloud route: %s", r.URL.Path)
+		}
+	})
+	defer close()
+	snapshot, err := c.pullLibrary(context.Background(), "123456789", LibraryData{}, nil)
+	if err != nil || len(snapshot.Entries) != 1 || snapshot.Entries[0].Drama.SeriesID != fixtureSeries ||
+		!snapshot.HistoryIDs[fixtureSeries] || !snapshot.FavoriteIDs[fixtureSeries] {
+		t.Fatalf("fallback IDs were not used: entries=%+v history=%v favorites=%v err=%v",
+			snapshot.Entries, snapshot.HistoryIDs, snapshot.FavoriteIDs, err)
+	}
+}
+
+func TestCloudEmptySnapshotPreservesExistingMemberships(t *testing.T) {
+	s, err := newLibraryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.data.Entries = []LibraryEntry{{
+		Drama:        Drama{SeriesID: fixtureSeries, Title: "本地记录"},
+		Episode:      3,
+		VideoID:      fixtureVideo,
+		LastPlayedAt: 1700000000000,
+		FavoriteAt:   1700000000000,
+	}}
+	if err := s.mergeCloudSnapshot(cloudLibrarySnapshot{
+		HistoryIDs:        map[string]bool{},
+		FavoriteIDs:       map[string]bool{},
+		HistoryComplete:   false,
+		FavoritesComplete: false,
+		CompletenessKnown: true,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	got := s.snapshot().Entries
+	if len(got) != 1 || got[0].LastPlayedAt == 0 || got[0].FavoriteAt == 0 || got[0].Episode != 3 {
+		t.Fatalf("transient empty snapshot erased local memberships: %+v", got)
+	}
+}
+
+func TestCloudExplicitSoftDeleteClearsLocalMembership(t *testing.T) {
+	c, close := listFixtureClient(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/reading/bookapi/read_history/list/v":
+			ioJSON(w, fmt.Sprintf(`{"code":0,"data":{"data_list":[{"book_id_str":%q,"is_deleted":true}],"has_more":false}}`, fixtureSeries))
+		case "/reading/bookapi/bookshelf/video/list/v":
+			ioJSON(w, fmt.Sprintf(`{"code":0,"data":{"video_shelf_info":[{"series_id":%q,"deleted":"1"}]}}`, fixtureSeries))
+		case "/reading/bookapi/read_progress/get/v":
+			ioJSON(w, `{"code":0,"video_data":[]}`)
+		default:
+			t.Errorf("unexpected cloud route: %s", r.URL.Path)
+		}
+	})
+	defer close()
+	local := LibraryData{Entries: []LibraryEntry{{
+		Drama:   Drama{SeriesID: fixtureSeries, Title: "待删除"},
+		Episode: 2, VideoID: fixtureVideo, LastPlayedAt: 1700000000000,
+		FavoriteAt: 1700000000000,
+	}}}
+	snapshot, err := c.pullLibrary(context.Background(), "123456789", local, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := newLibraryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.data = local
+	if err := store.mergeCloudSnapshot(snapshot, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(store.snapshot().Entries); got != 0 {
+		t.Fatalf("explicit soft delete did not clear local record: %d", got)
+	}
+}
+
+func TestLibraryLoadDropsAllZeroSeriesEntries(t *testing.T) {
+	dir := t.TempDir()
+	body := []byte(`{"version":1,"entries":[
+		{"drama":{"series_id":"000000","title":"脏数据"},"last_played_at":1},
+		{"drama":{"series_id":"7690163276214176792","title":"正常数据"},"last_played_at":2}
+	]}`)
+	if err := os.WriteFile(filepath.Join(dir, "library.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := newLibraryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := store.snapshot().Entries
+	if len(entries) != 1 || entries[0].Drama.SeriesID != "7690163276214176792" {
+		t.Fatalf("invalid local entry remained: %+v", entries)
+	}
+}
+
 func TestCloudHistoryPreservesOfficialAndSavedSeasonNumbers(t *testing.T) {
 	for _, fixture := range []struct {
 		serverSeason int
@@ -43,7 +203,7 @@ func TestCloudHistoryPreservesOfficialAndSavedSeasonNumbers(t *testing.T) {
 		}
 		rows, e := c.pullLibrary(context.Background(), "123456789", local, nil)
 		close()
-		if e != nil || len(rows) != 1 || rows[0].Drama.SeasonIndex != 13 || !rows[0].Drama.MultiSeason {
+		if e != nil || len(rows.Entries) != 1 || rows.Entries[0].Drama.SeasonIndex != 13 || !rows.Entries[0].Drama.MultiSeason {
 			t.Fatal("history sync lost confirmed season", e)
 		}
 	}
@@ -75,8 +235,8 @@ func TestCloudHistoryBeyondFivePagesAndOfficialCursorFallback(t *testing.T) {
 			})
 			defer close()
 			rows, err := c.pullLibrary(context.Background(), "123456789", LibraryData{}, nil)
-			if err != nil || pages != 6 || len(rows) != 6 {
-				t.Fatalf("incomplete history: pages=%d count=%d err=%v", pages, len(rows), err)
+			if err != nil || pages != 6 || len(rows.Entries) != 6 {
+				t.Fatalf("incomplete history: pages=%d count=%d err=%v", pages, len(rows.Entries), err)
 			}
 		})
 	}
@@ -98,7 +258,7 @@ func TestCloudIncompleteHistoryNeverReturnsPartialSnapshot(t *testing.T) {
 		})
 		rows, err := c.pullLibrary(context.Background(), "123456789", LibraryData{}, nil)
 		close()
-		if err == nil || rows != nil || calls > 2 {
+		if err == nil || len(rows.Entries) != 0 || calls > 2 {
 			t.Fatal("incomplete page acknowledged or retried indefinitely")
 		}
 	}
@@ -128,18 +288,18 @@ func TestCloudBatchMetadataAndUnavailableFavorite(t *testing.T) {
 	})
 	defer close()
 	rows, err := c.pullLibrary(context.Background(), "123456789", LibraryData{}, nil)
-	if err != nil || len(rows) != 2 {
-		t.Fatalf("lost favorite when metadata omitted: count=%d %v", len(rows), err)
+	if err != nil || len(rows.Entries) != 2 {
+		t.Fatalf("lost favorite when metadata omitted: count=%d %v", len(rows.Entries), err)
 	}
 	byID := map[string]LibraryEntry{}
-	for _, r := range rows {
+	for _, r := range rows.Entries {
 		byID[r.Drama.SeriesID] = r
 	}
 	if byID[fixtureSeries].Drama.Title != "批量收藏" || byID[fixtureSeries].FavoriteAt != 1700000000000 || !byID[other].Drama.MetadataPending || byID[other].FavoriteAt <= 0 {
 		t.Fatal("metadata/timestamp lost")
 	}
 	s, _ := newLibraryStore(t.TempDir())
-	if err := s.mergeCloud(rows, 0); err != nil {
+	if err := s.mergeCloudSnapshot(rows, 0); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.snapshot().Entries) != 2 || s.snapshot().Entries[0].FavoriteAt <= 0 {
@@ -154,6 +314,380 @@ func TestCloudBatchMetadataAndUnavailableFavorite(t *testing.T) {
 		if e.Drama.SeriesID == other && (e.Drama.MetadataPending || e.Drama.Title != "重试已加载") {
 			t.Fatal("metadata retry not merged")
 		}
+	}
+}
+
+func TestCloudSparseMetadataKeepsSavedCardFields(t *testing.T) {
+	c, close := listFixtureClient(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/reading/bookapi/read_history/list/v":
+			ioJSON(w, `{"code":0,"data":{"data_list":[],"has_more":false}}`)
+		case "/reading/bookapi/bookshelf/video/list/v":
+			ioJSON(w, fmt.Sprintf(`{"code":0,"data":{"video_shelf_info":[{"series_id":%q,"collect_time":1700000000}]}}`, fixtureSeries))
+		case "/novel/player/multi_video_detail/preload/v1":
+			ioJSON(w, fmt.Sprintf(`{"code":0,"data":{%q:{"video_data":{"series_id_str":%q,"series_title":"新标题"}}}}`, fixtureSeries, fixtureSeries))
+		case "/reading/bookapi/read_progress/get/v":
+			ioJSON(w, `{"code":0,"video_data":[]}`)
+		default:
+			t.Errorf("unexpected cloud route: %s", r.URL.Path)
+		}
+	})
+	defer close()
+	local := LibraryData{Entries: []LibraryEntry{{
+		Drama: Drama{
+			SeriesID:        fixtureSeries,
+			Title:           "旧标题",
+			Cover:           "https://example.com/saved.jpg",
+			MetadataPending: true,
+		},
+		FavoriteAt: 1700000000000,
+	}}}
+	snapshot, err := c.pullLibrary(context.Background(), "123456789", local, nil)
+	if err != nil || len(snapshot.Entries) != 1 {
+		t.Fatalf("sparse metadata pull failed: entries=%+v err=%v", snapshot.Entries, err)
+	}
+	entry := snapshot.Entries[0]
+	if entry.Drama.Title != "新标题" || entry.Drama.Cover != "https://example.com/saved.jpg" || entry.Drama.MetadataPending {
+		t.Fatalf("saved card fields were overwritten: %+v", entry.Drama)
+	}
+}
+
+func TestCloudMetadataAcceptsCommonResponseWrappers(t *testing.T) {
+	for name, payload := range map[string]string{
+		"top_level_list": fmt.Sprintf(`{"code":0,"video_data":[{"series_id_str":%q,"series_title":"包装剧"}]}`, fixtureSeries),
+		"video_data_map": fmt.Sprintf(`{"code":0,"data":{"video_data":{%q:{"series_id_str":%q,"series_title":"包装剧"}}}}`, fixtureSeries, fixtureSeries),
+		"nested_data":    fmt.Sprintf(`{"code":0,"data":{"data":{%q:{"video_data":{"series_id_str":%q,"series_title":"包装剧"}}}}}`, fixtureSeries, fixtureSeries),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, close := listFixtureClient(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/novel/player/multi_video_detail/preload/v1" {
+					t.Errorf("unexpected cloud route: %s", r.URL.Path)
+					return
+				}
+				ioJSON(w, payload)
+			})
+			cards, err := c.libraryMetadata(context.Background(), []string{fixtureSeries})
+			close()
+			if err != nil || cards[fixtureSeries].Title != "包装剧" {
+				t.Fatalf("wrapper %s not parsed: cards=%v err=%v", name, cards, err)
+			}
+		})
+	}
+}
+
+func TestCloudMissingFavoritesUseBoundedPublicDetailsFallback(t *testing.T) {
+	var detailCalls atomic.Int32
+	public := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/detail" {
+			t.Errorf("unexpected public detail route: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		detailCalls.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprintf(w, `<script>window._ROUTER_DATA = {"loaderData":{"detail_page":{"seriesDetail":{"series_id":%q,"series_name":"补全收藏","series_cover":"https://example.com/recovered.jpg","episode_cnt":1,"vid_list":[%q]}}}};</script>`, r.URL.Query().Get("series_id"), fixtureVideo)
+	}))
+	defer public.Close()
+	details := newHongguoClient()
+	details.webBase = public.URL
+	details.httpClient = public.Client()
+	c, close := listFixtureClient(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/reading/bookapi/read_history/list/v":
+			ioJSON(w, `{"code":0,"data":{"data_list":[],"has_more":false}}`)
+		case "/reading/bookapi/bookshelf/video/list/v":
+			rows := make([]map[string]any, 10)
+			for i := range rows {
+				rows[i] = map[string]any{"series_id": fmt.Sprintf("90000000000000000%02d", i), "collect_time": 1700000000}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"video_shelf_info": rows}})
+		case "/novel/player/multi_video_detail/preload/v1":
+			ioJSON(w, `{"code":0,"data":{}}`)
+		case "/reading/bookapi/read_progress/get/v":
+			ioJSON(w, `{"code":0,"video_data":[]}`)
+		default:
+			t.Errorf("unexpected cloud route: %s", r.URL.Path)
+		}
+	})
+	defer close()
+	snapshot, err := c.pullLibrary(context.Background(), "123456789", LibraryData{}, details)
+	if err != nil || len(snapshot.Entries) != 10 || detailCalls.Load() != 8 {
+		t.Fatalf("unbounded or failed fallback: entries=%d calls=%d err=%v", len(snapshot.Entries), detailCalls.Load(), err)
+	}
+	recovered, pending := 0, 0
+	for _, entry := range snapshot.Entries {
+		if entry.FavoriteAt == 0 {
+			t.Fatal("metadata fallback lost favorite membership")
+		}
+		if entry.Drama.MetadataPending {
+			pending++
+		} else if entry.Drama.Title == "补全收藏" && entry.Drama.Cover == "https://example.com/recovered.jpg" && len(entry.Drama.VidList) == 0 {
+			recovered++
+		}
+	}
+	if recovered != 8 || pending != 2 {
+		t.Fatalf("fallback did not preserve the unattempted cards: recovered=%d pending=%d", recovered, pending)
+	}
+}
+
+func TestCloudSnapshotClearsDeletedHistoryButKeepsFavoriteAndLike(t *testing.T) {
+	s, err := newLibraryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.data.Entries = []LibraryEntry{{
+		Drama:        Drama{SeriesID: fixtureSeries, Title: "已删除历史但仍收藏"},
+		Episode:      8,
+		VideoID:      fixtureVideo,
+		Position:     12,
+		Duration:     90,
+		LastPlayedAt: 1700000000000,
+		FavoriteAt:   1700000000000,
+		LikedAt:      1700000000000,
+		LikedVideos:  []LikedVideo{{VideoID: fixtureVideo, Episode: 8, LikedAt: 1700000000000}},
+	}}
+	snapshot := cloudLibrarySnapshot{
+		Entries: []LibraryEntry{{
+			Drama:      Drama{SeriesID: fixtureSeries, Title: "已删除历史但仍收藏"},
+			FavoriteAt: 1700000001000,
+		}},
+		HistoryIDs:  map[string]bool{},
+		FavoriteIDs: map[string]bool{fixtureSeries: true},
+	}
+	if err := s.mergeCloudSnapshot(snapshot, 0); err != nil {
+		t.Fatal(err)
+	}
+	d := s.snapshot()
+	if len(d.Entries) != 1 {
+		t.Fatalf("favorite entry was removed: %+v", d.Entries)
+	}
+	e := d.Entries[0]
+	if e.LastPlayedAt != 0 || e.Episode != 0 || e.VideoID != "" || e.Position != 0 || e.Duration != 0 {
+		t.Fatalf("deleted history remained: %+v", e)
+	}
+	if e.FavoriteAt != 1700000001000 || e.LikedAt == 0 || len(e.LikedVideos) != 1 {
+		t.Fatalf("favorite or like was damaged: %+v", e)
+	}
+}
+
+func TestCloudSnapshotClearsDeletedHistoryWithoutFavorite(t *testing.T) {
+	s, err := newLibraryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.data.Entries = []LibraryEntry{{
+		Drama:        Drama{SeriesID: fixtureSeries, Title: "云端已删除"},
+		Episode:      2,
+		LastPlayedAt: 1700000000000,
+	}}
+	if err := s.mergeCloudSnapshot(cloudLibrarySnapshot{
+		Entries:     nil,
+		HistoryIDs:  map[string]bool{},
+		FavoriteIDs: map[string]bool{},
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(s.snapshot().Entries); got != 0 {
+		t.Fatalf("deleted history still visible: %d", got)
+	}
+}
+
+func TestCloudFavoriteOnlySnapshotPreservesLocalHistory(t *testing.T) {
+	calledProgress := false
+	c, close := listFixtureClient(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/reading/bookapi/read_history/list/v":
+			ioJSON(w, `{"code":0,"data":{"data_list":[],"has_more":false}}`)
+		case "/reading/bookapi/bookshelf/video/list/v":
+			ioJSON(w, `{"code":0,"data":{"video_shelf_info":[{"series_id":"7690163276214176792","collect_time":1700000000}]}}`)
+		case "/novel/player/multi_video_detail/preload/v1":
+			ioJSON(w, `{"code":0,"data":{}}`)
+		case "/reading/bookapi/read_progress/get/v":
+			calledProgress = true
+			ioJSON(w, `{"code":0,"video_data":[{"series_id":"7690163276214176792","episode_count":99,"vid_index":9,"last_watch_time":1800000000}]}`)
+		default:
+			t.Error("unexpected cloud request")
+		}
+	})
+	defer close()
+	local := LibraryData{Entries: []LibraryEntry{{
+		Drama:        Drama{SeriesID: fixtureSeries, Title: "收藏旧历史"},
+		Episode:      4,
+		LastPlayedAt: 1700000000000,
+	}}}
+	snapshot, err := c.pullLibrary(context.Background(), "123456789", local, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !calledProgress || snapshot.HistoryIDs[fixtureSeries] || !snapshot.FavoriteIDs[fixtureSeries] {
+		t.Fatalf("membership/progress split failed: %+v called=%t", snapshot, calledProgress)
+	}
+	s, err := newLibraryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.data = local
+	if err := s.mergeCloudSnapshot(snapshot, 0); err != nil {
+		t.Fatal(err)
+	}
+	e := s.snapshot().Entries
+	if len(e) != 1 || e[0].LastPlayedAt == 0 || e[0].Episode != 4 || e[0].FavoriteAt == 0 {
+		t.Fatalf("transient favorite-only snapshot erased local history: %+v", e)
+	}
+}
+
+func TestCloudEmptySnapshotKeepsPendingLocalProgress(t *testing.T) {
+	s, err := newLibraryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.data.OwnerID = "123456789"
+	drama := Drama{SeriesID: fixtureSeries, Title: "待上传进度"}
+	if _, err := s.apply(LibraryChange{Action: "progress", Drama: drama, Episode: 3, VideoID: fixtureVideo, Position: 15, Duration: 90}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.mergeCloudSnapshot(cloudLibrarySnapshot{
+		HistoryIDs:  map[string]bool{},
+		FavoriteIDs: map[string]bool{},
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	d := s.snapshot()
+	if len(d.Entries) != 1 || d.Entries[0].Episode != 3 || d.Entries[0].LastPlayedAt == 0 || len(d.Cloud.Pending) != 1 {
+		t.Fatalf("pending progress was erased: %+v", d)
+	}
+}
+
+func TestCloudAcknowledgedUploadNeedsReadbackAndRetriesWithoutLosingPlayback(t *testing.T) {
+	var uploads atomic.Int32
+	var visible atomic.Bool
+	var historyRow atomic.Value
+	m := loggedFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/reading/bookapi/read_history/list/v":
+			rows := []any{}
+			if visible.Load() {
+				rows = append(rows, historyRow.Load())
+			}
+			writeJSON(w, 200, map[string]any{"code": 0, "data": map[string]any{"data_list": rows, "has_more": false}})
+		case "/reading/bookapi/bookshelf/video/list/v":
+			ioJSON(w, `{"code":0,"data":{"video_shelf_info":[]}}`)
+		case "/reading/bookapi/read_progress/get/v":
+			ioJSON(w, `{"code":0,"video_data":[]}`)
+		case "/reading/bookapi/read_history/update/v":
+			uploads.Add(1)
+			var body map[string]any
+			dec := json.NewDecoder(r.Body)
+			dec.UseNumber()
+			if err := dec.Decode(&body); err != nil {
+				t.Error(err)
+				return
+			}
+			row := body["update_datas"].([]any)[0].(map[string]any)
+			row["book_name"] = "刚看过的剧"
+			historyRow.Store(row)
+			ioJSON(w, `{"code":0}`)
+		case "/reading/bookapi/read_progress/upload/v":
+			uploads.Add(1)
+			ioJSON(w, `{"code":0}`)
+		default:
+			t.Errorf("unexpected cloud route: %s", r.URL.Path)
+		}
+	})
+	owner := m.status().Profile.UID
+	if _, err := m.changeLibrary(LibraryChange{OwnerID: &owner, Action: "progress", Drama: Drama{SeriesID: fixtureSeries, Title: "刚看过的剧"}, Episode: 3, VideoID: fixtureVideo, Position: 15, Duration: 90}); err != nil {
+		t.Fatal(err)
+	}
+	for round := 0; round < 3; round++ {
+		m.synchronize(context.Background())
+		snapshot, status := m.librarySnapshot(), m.status().Sync
+		if len(snapshot.Entries) != 1 || snapshot.Entries[0].Episode != 3 || snapshot.Entries[0].Position != 15 ||
+			snapshot.Entries[0].LastPlayedAt == 0 || status.Pending != 1 || status.AwaitingConfirmation != 1 || snapshot.Cloud.Pending[0].AcceptedAt <= 0 || status.Error != "" {
+			t.Fatalf("round %d unconfirmed progress was lost or falsely acknowledged: status=%+v", round, status)
+		}
+	}
+	if uploads.Load() != 2 {
+		t.Fatalf("confirmation wait repeated uploads: %d", uploads.Load())
+	}
+	reloaded, err := newAccountManager(m.dir, m.guest, nil)
+	if err != nil || reloaded.status().Sync.Pending != 1 {
+		t.Fatal("accepted but unconfirmed progress not persisted", err)
+	}
+	seq := m.librarySnapshot().Cloud.Pending[0].Sequence
+	if _, err := m.store.recordCloudProgressAttempt(seq, time.Now().Add(-cloudProgressConfirmDelay-time.Second).UnixMilli(), true); err != nil {
+		t.Fatal(err)
+	}
+	m.synchronize(context.Background())
+	if uploads.Load() != 4 || m.status().Sync.Pending != 1 {
+		t.Fatal("older unconfirmed write should get one throttled retry")
+	}
+	visible.Store(true)
+	m.synchronize(context.Background())
+	if uploads.Load() != 4 || m.status().Sync.Pending != 0 || m.status().Sync.Error != "" || m.librarySnapshot().Entries[0].Position != 15 {
+		t.Fatal("real history readback did not confirm the exact progress")
+	}
+}
+
+func TestCloudReadbackDoesNotTrustLocalFallbackOrSummaryAndKeepsNewerRemote(t *testing.T) {
+	s, _ := newLibraryStore(t.TempDir())
+	s.data.OwnerID = "123456789"
+	d := Drama{SeriesID: fixtureSeries, Title: "test"}
+	if _, err := s.apply(LibraryChange{Action: "progress", Drama: d, Episode: 2, VideoID: fixtureVideo, Position: 18, Duration: 90}); err != nil {
+		t.Fatal(err)
+	}
+	op := s.snapshot().Cloud.Pending[0]
+	if _, err := s.recordCloudProgressAttempt(op.Sequence, time.Now().UnixMilli(), true); err != nil {
+		t.Fatal(err)
+	}
+	local := op.Entry
+	summary := local
+	summary.LastPlayedAt += 5000 // summary timestamp alone is not position readback
+	stale := local
+	stale.LastPlayedAt -= 5000
+	stale.Position = 3
+	snap := cloudLibrarySnapshot{Entries: []LibraryEntry{summary}, HistoryIDs: map[string]bool{fixtureSeries: true}, HistoryProgress: map[string]LibraryEntry{fixtureSeries: stale}, CompletenessKnown: true, HistoryComplete: true}
+	if err := s.mergeCloudSnapshot(snap, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.snapshot().Cloud.Pending) != 1 || s.snapshot().Entries[0].Position != 18 {
+		t.Fatal("stale history or summary falsely confirmed position")
+	}
+	delete(snap.HistoryProgress, fixtureSeries) // local fallback is not observation
+	if err := s.mergeCloudSnapshot(snap, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.snapshot().Cloud.Pending) != 1 {
+		t.Fatal("local fallback falsely confirmed position")
+	}
+	newer := local
+	newer.LastPlayedAt += 5000
+	newer.Position = 27
+	snap.Entries = []LibraryEntry{newer}
+	snap.HistoryProgress[fixtureSeries] = newer
+	if err := s.mergeCloudSnapshot(snap, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.snapshot().Cloud.Pending) != 0 || s.snapshot().Entries[0].Position != 27 {
+		t.Fatal("newer authoritative cloud history should win")
+	}
+}
+
+func TestLocalHistoryRemovalCancelsUnconfirmedProgressWithoutCloudDelete(t *testing.T) {
+	s, _ := newLibraryStore(t.TempDir())
+	s.data.OwnerID = "123456789"
+	if _, err := s.apply(LibraryChange{Action: "progress", Drama: Drama{SeriesID: fixtureSeries, Title: "test"}, Episode: 2, VideoID: fixtureVideo, Position: 18}); err != nil {
+		t.Fatal(err)
+	}
+	op := s.snapshot().Cloud.Pending[0]
+	if _, err := s.recordCloudProgressAttempt(op.Sequence, time.Now().UnixMilli(), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.apply(LibraryChange{Action: "remove", Kind: "history", SeriesID: fixtureSeries}); err != nil {
+		t.Fatal(err)
+	}
+	d := s.snapshot()
+	if len(d.Cloud.Pending) != 0 || d.Cloud.Hidden["history:"+fixtureSeries] == 0 {
+		t.Fatal("local removal queued a cloud mutation or lost local exclusion")
 	}
 }
 
@@ -196,7 +730,7 @@ func TestCloudUnavailableMetadataDoesNotBlockMembershipOrUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.synchronize(context.Background())
-	if uploads.Load() != 2 || m.status().Sync.Pending != 0 || m.status().Sync.Error != "" {
+	if uploads.Load() != 2 || m.status().Sync.Pending != 1 || m.librarySnapshot().Cloud.Pending[0].AcceptedAt <= 0 || m.status().Sync.Error != "" {
 		t.Fatal("metadata failure blocked playback upload")
 	}
 }
@@ -298,7 +832,7 @@ func TestCloudMetadataIdentityFailuresDoNotBlockSync(t *testing.T) {
 					t.Fatal(err)
 				}
 				m.synchronize(context.Background())
-				if uploads.Load()-baseline != 3 || m.status().Sync.Pending != 0 || m.status().Sync.Error != "" {
+				if uploads.Load()-baseline != 3 || m.status().Sync.Pending != 1 || m.librarySnapshot().Cloud.Pending[0].Kind != "progress" || m.librarySnapshot().Cloud.Pending[0].AcceptedAt <= 0 || m.status().Sync.Error != "" {
 					t.Fatal("invalid metadata blocked progress or favorite upload")
 				}
 				recovered.Store(true)
@@ -427,7 +961,7 @@ func TestCloudPullAndPushWireShapes(t *testing.T) {
 	}
 	m.synchronize(context.Background())
 	d = m.librarySnapshot()
-	if d.Entries[0].Episode != 8 || d.Entries[0].FavoriteAt != 0 || len(d.Cloud.Pending) != 0 {
+	if d.Entries[0].Episode != 8 || d.Entries[0].FavoriteAt != 0 || len(d.Cloud.Pending) != 1 || d.Cloud.Pending[0].Kind != "progress" || d.Cloud.Pending[0].AcceptedAt <= 0 {
 		t.Fatalf("local upload reverted: %+v", d)
 	}
 	if historyUpdates.Load() != 1 || progressUpdates.Load() != 1 || favoriteUpdates.Load() != 1 {
@@ -586,5 +1120,58 @@ func TestCloudLocalAccountMismatchAndMissingCredentialsStopBeforeNetwork(t *test
 		if m.status().Sync.Error == "" || m.status().Sync.LastSync != 0 {
 			t.Fatal("invalid local identity accepted")
 		}
+	}
+}
+
+func TestCloudOldProgressReceiptCannotAcknowledgeReplacement(t *testing.T) {
+	s, _ := newLibraryStore(t.TempDir())
+	s.data.OwnerID = "123456789"
+	d := Drama{SeriesID: fixtureSeries, Title: "test"}
+	if _, err := s.apply(LibraryChange{Action: "progress", Drama: d, Episode: 2, VideoID: fixtureVideo, Position: 18}); err != nil {
+		t.Fatal(err)
+	}
+	old := s.snapshot().Cloud.Pending[0]
+	if _, err := s.apply(LibraryChange{Action: "progress", Drama: d, Episode: 3, VideoID: fixtureVideo, Position: 20}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.recordCloudProgressAttempt(old.Sequence, time.Now().UnixMilli(), true); err != nil {
+		t.Fatal(err)
+	}
+	current := s.snapshot().Cloud.Pending[0]
+	if current.Sequence == old.Sequence || current.AcceptedAt != 0 || current.Entry.Episode != 3 {
+		t.Fatal("obsolete receipt changed fresh progress")
+	}
+}
+
+func TestCloudAcceptedProgressRetryBudgetDoesNotDelayFreshWrites(t *testing.T) {
+	s, _ := newLibraryStore(t.TempDir())
+	s.data.OwnerID = "123456789"
+	for i := 0; i < cloudProgressRetryBudget+2; i++ {
+		d := Drama{SeriesID: fmt.Sprintf("100000%03d", i+1), Title: "test"}
+		if _, err := s.apply(LibraryChange{Action: "progress", Drama: d, Episode: 1, VideoID: fixtureVideo, Position: 18}); err != nil {
+			t.Fatal(err)
+		}
+		ops := s.snapshot().Cloud.Pending
+		op := ops[len(ops)-1]
+		if _, err := s.recordCloudProgressAttempt(op.Sequence, time.Now().Add(-cloudProgressConfirmDelay-time.Second).UnixMilli(), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	yes := true
+	if _, err := s.apply(LibraryChange{Action: "favorite", Drama: Drama{SeriesID: "200000001", Title: "fresh"}, Value: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	var requests []string
+	c, closeClient := listFixtureClient(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		ioJSON(w, `{"code":0}`)
+	})
+	defer closeClient()
+	m := &accountManager{store: s}
+	if err := m.flushCloud(context.Background(), 0, s, c); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 1+2*cloudProgressRetryBudget || requests[0] != "/reading/bookapi/bookshelf/video/update/v" || len(s.snapshot().Cloud.Pending) != cloudProgressRetryBudget+2 {
+		t.Fatalf("fresh write blocked or retry limit exceeded: calls=%d pending=%d", len(requests), len(s.snapshot().Cloud.Pending))
 	}
 }

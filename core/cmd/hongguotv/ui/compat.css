@@ -19,18 +19,17 @@
 .legacy-grid .rank-row > .drama-poster { flex: 0 0 116px; width: 116px; margin-left: 0; }
 .legacy-grid .rank-row .drama-poster > .rank-row-image { margin-left: 0; }
 .legacy-grid .rank-row-copy { flex: 1; margin: 0; }
-.legacy-grid .rank-row-side { flex: 0 0 94px; }
 .legacy-grid .rank-row > * + * { margin-left: 18px; }
 .legacy-grid #player-options-list { display: flex; flex-wrap: wrap; margin-right: -12px; }
 .legacy-grid #player-options-list > .player-option { width: calc(50% - 12px); margin: 0 12px 12px 0; }
 .legacy-grid .follow-grid { display: flex; flex-wrap: wrap; margin-right: -16px; }
 .legacy-grid .follow-grid > .follow-card { flex: 0 0 calc(100% / 6 - 16px); margin: 0 16px 22px 0; }
-.legacy-grid .follow-notification-row, .legacy-grid .follow-notification-play-content { display: flex; align-items: center; }
-.legacy-grid .follow-notification-play { flex: 1 1 auto; }
+.legacy-grid .follow-notification-play-content { display: flex; align-items: center; }
 .legacy-grid .follow-notification-image, .legacy-grid .follow-notification-time { flex: 0 0 auto; }
 .legacy-grid .follow-notification-copy-block { flex: 1 1 auto; }
-.legacy-grid .follow-notification-detail { flex: 0 0 94px; }
 .legacy-grid .detail-related-list { display: flex; flex-wrap: wrap; margin: 0 -14px -14px 0; }
+.legacy-grid .detail-episodes { display: flex; flex-wrap: wrap; gap: 0; margin-right: -8px; }
+.legacy-grid .detail-episode { flex: 0 0 58px; width: auto; margin: 0 8px 8px 0; }
 .legacy-grid .detail-related-list > .related-card { flex: 0 0 calc(100% / 5 - 14px); margin: 0 14px 14px 0; }
 .legacy-grid .detail-cast-all { display: flex; flex-wrap: wrap; margin: 0 -8px -8px 0; }
 .legacy-grid .detail-cast-all > .detail-cast-modal-item { flex: 0 0 calc(25% - 8px); margin: 0 8px 8px 0; }
@@ -106,6 +105,7 @@
 .legacy-flex-gap .rank-filter-heading > * + * { margin-left: 16px; }
 .legacy-flex-gap .search-result-head > * + * { margin-left: 12px; }
 .legacy-flex-gap .publication-row > * + * { margin-left: 20px; }
+.legacy-flex-gap .publication-row.calendar-row > * + *, .legacy-flex-gap .publication-row.new-reservation-row > * + * { margin-left: 14px; }
 .legacy-flex-gap .rank-tabs > * + *, .legacy-flex-gap .new-tabs > * + * { margin-left: 28px; }
 .legacy-flex-gap .rank-heading-row > * + * { margin-left: 24px; }
 .legacy-flex-gap .new-heading-row > * + * { margin-left: 34px; }
@@ -119,7 +119,6 @@
 .legacy-flex-gap .rank-subtab + .rank-subtab { margin-top: 6px; }
 .legacy-flex-gap .rank-row + .rank-row { margin-top: 2px; }
 .legacy-flex-gap .rank-row-copy > * + * { margin-top: 7px; }
-.legacy-flex-gap .rank-row-side > * + * { margin-top: 13px; }
 .legacy-flex-gap .library-heading-row > * + * { margin-left: 22px; }
 .legacy-flex-gap .follow-heading > * + * { margin-left: 20px; }
 .legacy-flex-gap .follow-actions > * + * { margin-left: 10px; }
@@ -129,6 +128,7 @@
 .legacy-flex-gap .new-date-strip > * + * { margin-left: 10px; }
 .legacy-flex-gap .calendar-day + .calendar-day { margin-left: 10px; }
 .legacy-flex-gap .calendar-list > * + *, .legacy-flex-gap .reservation-list > * + * { margin-top: 14px; }
+.legacy-flex-gap #calendar-list > * + *, .legacy-flex-gap #new-reservation-list > * + * { margin-top: 10px; }
 .legacy-flex-gap .reservation-tab + .reservation-tab { margin-left: 12px; }
 .legacy-flex-gap .confirm-actions > * + * { margin-left: 14px; }
 .legacy-flex-gap .detail-header > * + * { margin-left: 16px; }
@@ -158,11 +158,10 @@
 .legacy-flex-gap .discussion-compose-actions > * + * { margin-left: 12px; }
 .legacy-flex-gap .detail-series-list > * + * { margin-top: 12px; }
 .legacy-flex-gap .follow-notification-heading > * + * { margin-left: 16px; }
-.legacy-flex-gap .follow-notification-list > * + * { margin-top: 10px; }
-.legacy-flex-gap .follow-notification-row > * + * { margin-left: 18px; }
-.legacy-grid .follow-notification-play-content > * + * { margin-left: 18px; }
-.legacy-flex-gap .follow-notification-copy-block > * + * { margin-top: 7px; }
-.legacy-flex-gap .library-type-filters > * + * { margin-left: 10px; }
+.legacy-flex-gap .follow-notification-list > * + * { margin-top: 8px; }
+.legacy-grid .follow-notification-play-content > * + * { margin-left: 14px; }
+.legacy-flex-gap .follow-notification-copy-block > * + * { margin-top: 5px; }
+.legacy-flex-gap .library-type-filters > * + *, .legacy-flex-gap .history-filters > * + * { margin-left: 10px; }
 .legacy-flex-gap .detail-reviews-list > * + * { margin-top: 10px; }
 .legacy-flex-gap .rank-heading-actions > * + * { margin-left: 12px; }
 .legacy-flex-gap .rank-view-switch > * + * { margin-left: 4px; }
@@ -180,7 +179,6 @@
   .legacy-grid .rank-row > .drama-poster { flex-basis: 98px; width: 98px; margin-left: 0; }
   .legacy-aspect .rank-row > .drama-poster { height: 132px; }
   .legacy-grid .rank-row-copy { margin: 0; }
-  .legacy-grid .rank-row-side { flex-basis: 82px; }
   .legacy-grid .rank-row > * + * { margin-left: 12px; }
   .legacy-flex-gap .rank-main, .legacy-flex-gap .rank-subnav + .rank-main { margin-left: 18px; }
   .legacy-flex-gap .bottom-controls > * + * { margin-top: 6px; }
